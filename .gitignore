@@ -1,0 +1,7 @@
+*.png
+.DS_Store
+.venv/
+__pycache__/
+hand_landmarker.task
+noise_plot.png
+noise_samples.csv
