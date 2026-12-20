@@ -80,6 +80,25 @@ THUMB_OUT_UP = 0.55       # becomes UP above this ...
 THUMB_OUT_DOWN = 0.40     # ... and down again below this (hysteresis)
 
 
+def _load_calibration(path="finger_config.json"):
+    """If calibrate_fingers.py has saved thresholds for your hand, use them."""
+    import json
+    import os
+    global THUMB_OUT_UP, THUMB_OUT_DOWN
+    if not os.path.exists(path):
+        return
+    with open(path) as f:
+        cfg = json.load(f)
+    UP_BELOW.update(cfg.get("UP_BELOW", {}))
+    DOWN_ABOVE.update(cfg.get("DOWN_ABOVE", {}))
+    THUMB_OUT_UP = cfg.get("THUMB_OUT_UP", THUMB_OUT_UP)
+    THUMB_OUT_DOWN = cfg.get("THUMB_OUT_DOWN", THUMB_OUT_DOWN)
+    print(f"Loaded your calibrated finger thresholds from {path}")
+
+
+_load_calibration()
+
+
 def thumb_out(world):
     def d(a, b):
         return math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2)

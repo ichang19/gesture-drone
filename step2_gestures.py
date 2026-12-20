@@ -67,7 +67,7 @@ def classify(up):
         return "THUMBS_UP"
     if all(others):                      # thumb can be either way for an open palm
         return "OPEN_PALM"
-    if up["index"] and not any(others[1:]) and not up["thumb"]:
+    if up["index"] and not any(others[1:]):   # thumb can be in or out when pointing
         return "POINT"
     if not up["thumb"] and not any(others):
         return "FIST"

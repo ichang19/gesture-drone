@@ -7,3 +7,7 @@ noise_plot.png
 noise_samples.csv
 kalman_plot.png
 kalman_plot_zoom.png
+cf_cache/
+drone_log.csv
+drone_log.png
+finger_config.json
