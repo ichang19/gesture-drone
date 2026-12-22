@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crazyflie ground station</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Semi+Condensed:wght@500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #eef1f4; --sheet: #ffffff; --rule: #d8dde3; --ink: #16202a; --muted: #5d6b78; --faint: #8a96a2;
+    --safe: #0e7c5a; --caution: #b86e00; --danger: #c4122f; --blue: #1f5fbf; --violet: #6e45c8; --teal: #0f7f8c;
+    --safe-bg: #e3f2ec; --caution-bg: #fbf0dc; --danger-bg: #fbe4e8;
+    --sky: #c9dcf2; --ground: #e6d9c6;
+    --num: "Barlow Semi Condensed", "Barlow", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink);
+    font: 15px/1.45 "Barlow", system-ui, -apple-system, sans-serif; font-variant-numeric: tabular-nums; }
+  button { font: inherit; cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+
+  /* ---------- top bar ---------- */
+  .top { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 28px;
+    padding: 14px 24px; background: var(--sheet); border-bottom: 1px solid var(--rule); position: sticky; top: 0; z-index: 3; }
+  .ident { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; background: var(--faint); flex: none; }
+  .dot.connected { background: var(--safe); box-shadow: 0 0 0 4px var(--safe-bg); }
+  .dot.connecting { background: var(--caution); box-shadow: 0 0 0 4px var(--caution-bg); }
+  .ident h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ident .sub { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .steps { display: flex; justify-content: center; gap: 0; list-style: none; margin: 0; padding: 0; }
+  .steps li { white-space: nowrap; position: relative; padding: 6px 14px 6px 14px; color: var(--faint); font-weight: 600; font-size: 14px; }
+  .steps li + li::before { content: ""; position: absolute; left: -6px; top: 50%; width: 12px; height: 1px; background: var(--rule); }
+  .steps li.done { color: var(--muted); }
+  .steps li.now { color: var(--ink); background: var(--paper); border-radius: 6px; }
+  .steps li.now.flying { color: var(--safe); background: var(--safe-bg); }
+  .steps.killed li { color: var(--faint); background: none; }
+  .steps .kill-step { display: none; }
+  .steps.killed li.kill-step { display: block; color: var(--danger); background: var(--danger-bg); border-radius: 6px; }
+
+  .actions { display: flex; gap: 10px; align-items: center; }
+  .btn { border: 1px solid var(--rule); background: var(--sheet); color: var(--ink); border-radius: 8px; padding: 9px 16px; font-weight: 600; }
+  .btn:hover { border-color: var(--faint); }
+  .btn[disabled] { color: var(--faint); cursor: not-allowed; }
+  .btn.rec-on { color: var(--danger); border-color: var(--danger); }
+  .btn kbd { font: 600 11px "Barlow", sans-serif; color: var(--faint); border: 1px solid var(--rule); border-radius: 4px; padding: 0 5px; margin-left: 6px; }
+  .kill { background: var(--danger); border: 0; color: #fff; border-radius: 4px; padding: 11px 26px; font-weight: 700; font-size: 16px; letter-spacing: .02em; }
+  .kill:hover { background: #a50e27; }
+  .kill kbd { font: 600 11px "Barlow", sans-serif; color: #fff; opacity: .75; border: 1px solid rgba(255,255,255,.5); border-radius: 4px; padding: 0 5px; margin-left: 8px; }
+
+  .banner { display: none; padding: 11px 24px; font-weight: 500; border-bottom: 1px solid var(--rule); }
+  .banner.show { display: block; }
+  .banner.warn { background: var(--caution-bg); color: #6b4000; }
+  .banner.bad { background: var(--danger-bg); color: #7d0a1d; }
+  .banner.info { background: var(--sheet); color: var(--muted); }
+
+  /* ---------- sheet ---------- */
+  .sheet { display: grid; gap: 1px; background: var(--rule); margin: 20px 24px 28px; border: 1px solid var(--rule);
+    grid-template-columns: minmax(280px, 1.05fr) minmax(0, 1.6fr) minmax(260px, 1fr);
+    grid-template-areas: "att strips read" "pos motors check" "pos events events"; }
+  .sheet > section { background: var(--sheet); padding: 18px 20px; min-width: 0; }
+  h2 { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: var(--muted); display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  h2 .aside { font-weight: 500; color: var(--faint); font-size: 13px; }
+  canvas { display: block; width: 100%; }
+
+  #att { grid-area: att; } #strips { grid-area: strips; } #read { grid-area: read; }
+  #pos { grid-area: pos; } #motors-s { grid-area: motors; } #check { grid-area: check; } #events-s { grid-area: events; }
+
+  .tiltline { display: flex; align-items: baseline; justify-content: space-between; margin-top: 10px; }
+  .tilt { font: 600 56px/1 var(--num); letter-spacing: -0.02em; }
+  .tilt small { font-size: 24px; color: var(--muted); margin-left: 2px; }
+  .tiltcap { color: var(--muted); font-size: 13px; }
+  .angles { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 14px; border-top: 1px solid var(--rule); }
+  .angles div { padding-top: 10px; }
+  .angles span { display: block; color: var(--muted); font-size: 13px; }
+  .angles b { font: 600 22px var(--num); }
+
+  .strip + .strip { margin-top: 14px; }
+  .strip-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  .strip-head strong { color: var(--ink); font-weight: 600; font-size: 14px; }
+  .key { display: inline-flex; align-items: center; gap: 5px; margin-left: 12px; }
+  .key i { width: 14px; height: 2px; display: inline-block; }
+  .key i.dash { background: repeating-linear-gradient(90deg, currentColor 0 4px, transparent 4px 7px); height: 2px; }
+
+  .readouts { margin: 0; display: grid; grid-template-columns: auto 1fr; }
+  .readouts dt { color: var(--muted); font-size: 14px; padding: 9px 12px 9px 0; border-top: 1px solid var(--rule); }
+  .readouts dd { margin: 0; padding: 7px 0; border-top: 1px solid var(--rule); text-align: right; font: 600 19px var(--num); }
+  .readouts dt:first-of-type, .readouts dd:first-of-type { border-top: 0; }
+  .readouts dd small { font: 500 13px "Barlow", sans-serif; color: var(--muted); margin-left: 4px; }
+  .readouts dd .sub { display: block; font: 500 12px "Barlow", sans-serif; color: var(--faint); }
+  .meter { height: 5px; background: var(--paper); border-radius: 3px; margin-top: 4px; overflow: hidden; }
+  .meter > i { display: block; height: 100%; width: 0; background: var(--safe); }
+
+  .checks { list-style: none; margin: 0; padding: 0; }
+  .checks li { display: grid; grid-template-columns: 22px 1fr; gap: 8px; padding: 7px 0; border-top: 1px solid var(--rule); font-size: 14px; }
+  .checks li:first-child { border-top: 0; }
+  .checks .mark { font-weight: 700; text-align: center; }
+  .checks .ok .mark { color: var(--safe); } .checks .no .mark { color: var(--danger); } .checks .na .mark { color: var(--faint); }
+  .checks .no { color: var(--ink); } .checks .na { color: var(--faint); }
+  .checks .hint { display: block; color: var(--muted); font-size: 13px; }
+  .verdict { font-weight: 600; } .verdict.ok { color: var(--safe); } .verdict.no { color: var(--danger); }
+
+  .motor-note { margin-top: 6px; color: var(--muted); font-size: 13px; }
+
+  .events { list-style: none; margin: 0; padding: 0; height: 200px; overflow-y: auto; font-size: 14px; }
+  .events li { display: grid; grid-template-columns: 70px 1fr; gap: 10px; padding: 4px 0; border-top: 1px solid var(--paper); }
+  .events time { color: var(--faint); font-family: var(--num); }
+  .events .warn { color: #8a5300; } .events .error { color: var(--danger); font-weight: 600; } .events .firmware { color: var(--muted); }
+  .events.hide-fw .firmware { display: none; }
+  .toggle { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: var(--muted); font-size: 13px; cursor: pointer; }
+
+  @media (max-width: 1180px) {
+    .sheet { grid-template-columns: 1fr 1fr; grid-template-areas: "att read" "strips strips" "pos motors" "check events"; }
+    .top { grid-template-columns: 1fr auto; } .steps { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; }
+  }
+  @media (max-width: 720px) {
+    .sheet { grid-template-columns: 1fr; grid-template-areas: "att" "read" "strips" "pos" "motors" "check" "events"; margin: 12px; }
+    .top { padding: 12px; gap: 10px; grid-template-columns: 1fr; }
+    .actions { grid-row: 2; } .actions .kill { margin-left: auto; }
+    .steps { grid-row: 3; overflow-x: auto; } .steps li { padding: 5px 10px; font-size: 13px; }
+    .btn kbd, .kill kbd { display: none; }
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="ident">
+    <span class="dot" id="dot"></span>
+    <div style="min-width:0">
+      <h1>Crazyflie 2.1 Brushless</h1>
+      <div class="sub" id="sub">Searching for the drone</div>
+    </div>
+  </div>
+  <ol class="steps" id="steps" aria-label="Flight stage">
+    <li data-m="IDLE">On the ground</li><li data-m="PREFLIGHT">Preflight</li><li data-m="TAKEOFF">Take-off</li>
+    <li data-m="FLYING">Flying</li><li data-m="LANDING">Landing</li><li class="kill-step">Emergency stop</li>
+  </ol>
+  <div class="actions">
+    <button class="btn" id="rec">Record</button>
+    <button class="btn" id="land" disabled>Land<kbd>L</kbd></button>
+    <button class="kill" id="kill" title="Emergency stop: motors off immediately">Kill<kbd>K</kbd></button>
+  </div>
+</header>
+<div class="banner" id="banner" role="status"></div>
+
+<main class="sheet">
+  <section id="att">
+    <h2>Attitude <span class="aside" id="script">No script connected</span></h2>
+    <canvas id="horizon" height="260" aria-label="Artificial horizon"></canvas>
+    <div class="tiltline"><div class="tilt" id="tilt">0<small>°</small></div><div class="tiltcap" id="tiltcap">Tilt from level</div></div>
+    <div class="angles">
+      <div><span>Roll</span><b id="roll">0.0°</b></div>
+      <div><span>Pitch</span><b id="pitch">0.0°</b></div>
+      <div><span>Heading</span><b id="yaw">0°</b></div>
+    </div>
+  </section>
+
+  <section id="strips">
+    <div class="strip">
+      <div class="strip-head"><strong>Roll and pitch</strong><span><span class="key" style="color:var(--blue)"><i style="background:var(--blue)"></i>roll</span><span class="key" style="color:var(--caution)"><i style="background:var(--caution)"></i>pitch</span><span class="key">red lines at ±45°</span></span></div>
+      <canvas id="c-angles" height="120"></canvas>
+    </div>
+    <div class="strip">
+      <div class="strip-head"><strong>Height</strong><span><span class="key" style="color:var(--blue)"><i style="background:var(--blue)"></i>estimate</span><span class="key" style="color:var(--ink)"><i class="dash"></i>target</span><span class="key" style="color:var(--violet)"><i style="background:var(--violet)"></i>laser</span></span></div>
+      <canvas id="c-height" height="120"></canvas>
+    </div>
+    <div class="strip">
+      <div class="strip-head"><strong>Velocity</strong><span><span class="key" style="color:var(--blue)"><i style="background:var(--blue)"></i>forward</span><span class="key" style="color:var(--teal)"><i style="background:var(--teal)"></i>left</span><span class="key" style="color:var(--violet)"><i style="background:var(--violet)"></i>up</span></span></div>
+      <canvas id="c-vel" height="110"></canvas>
+    </div>
+  </section>
+
+  <section id="read">
+    <h2>Readings</h2>
+    <dl class="readouts">
+      <dt>Battery</dt><dd><span id="r-bat">–</span><div class="meter"><i id="r-batbar"></i></div><span class="sub" id="r-batsub">–</span></dd>
+      <dt>Height</dt><dd><span id="r-z">–</span><span class="sub" id="r-zsub">–</span></dd>
+      <dt>Horizontal speed</dt><dd><span id="r-speed">–</span><span class="sub" id="r-vz">–</span></dd>
+      <dt>Rotation</dt><dd><span id="r-gyro">–</span><span class="sub">roll, pitch, yaw rate in °/s</span></dd>
+      <dt>Radio link</dt><dd><span id="r-link">–</span><span class="sub" id="r-rssi">–</span></dd>
+      <dt>Floor tracking</dt><dd><span id="r-squal">–</span><span class="sub">Flow deck image quality</span></dd>
+      <dt>Flight time</dt><dd><span id="r-time">–</span><span class="sub" id="r-rec">Not recording</span></dd>
+    </dl>
+  </section>
+
+  <section id="pos">
+    <h2>Position from above <span class="aside" id="xy">x 0.00 m, y 0.00 m</span></h2>
+    <canvas id="c-pos" height="470"></canvas>
+  </section>
+
+  <section id="motors-s">
+    <h2>Motors <span class="aside">front at the top</span></h2>
+    <canvas id="c-mot" height="220"></canvas>
+    <div class="motor-note" id="spread">–</div>
+  </section>
+
+  <section id="check">
+    <h2>Before take-off <span class="verdict" id="verdict">–</span></h2>
+    <ul class="checks" id="checks"></ul>
+  </section>
+
+  <section id="events-s">
+    <h2>Event log <label class="toggle"><input type="checkbox" id="fw" checked> Show firmware messages</label></h2>
+    <ul class="events" id="events" aria-live="polite"></ul>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const V = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const C = {};
+['--ink','--muted','--faint','--rule','--paper','--safe','--caution','--danger','--blue','--violet','--teal','--sky','--ground','--sheet']
+  .forEach(k => C[k.slice(2)] = V(k));
+const MODES = ['IDLE', 'PREFLIGHT', 'TAKEOFF', 'FLYING', 'LANDING'];
+const SUP = { canArm: 1, armed: 2, canFly: 8, flying: 16, tumbled: 32, locked: 64, crashed: 128 };
+const H = { roll: [], pitch: [], z: [], zt: [], zr: [], vx: [], vy: [], vz: [], xy: [] };
+let S = null;
+const WIN = 20;
+
+/* ---------- canvas helpers ---------- */
+function fit(cv) {
+  const r = window.devicePixelRatio || 1;
+  if (!cv._h) cv._h = cv.height;
+  const w = cv.clientWidth, h = cv._h;
+  if (cv._w !== w || cv._r !== r) { cv._w = w; cv._r = r; cv.width = w * r; cv.height = h * r; cv.style.height = h + 'px'; }
+  const g = cv.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
+  return [g, w, h];
+}
+function push(a, t, v) { a.push([t, v]); while (a.length && a[0][0] < t - WIN) a.shift(); }
+const FONT = '12px "Barlow Semi Condensed", Barlow, sans-serif';
+
+function strip(cv, series, o) {
+  const [g, W, Hh] = fit(cv), L = 40, R = 6, T = 6, B = 16, now = S ? S.t : 0;
+  let lo = Infinity, hi = -Infinity;
+  series.forEach(s => s.d.forEach(([, v]) => { lo = Math.min(lo, v); hi = Math.max(hi, v); }));
+  (o.include || []).forEach(v => { lo = Math.min(lo, v); hi = Math.max(hi, v); });
+  if (!isFinite(lo)) { lo = 0; hi = 1; }
+  const pad = Math.max(o.minSpan - (hi - lo), 0) / 2 + (hi - lo) * 0.08; lo -= pad; hi += pad;
+  const X = t => L + (W - L - R) * (1 - (now - t) / WIN), Y = v => T + (Hh - T - B) * (1 - (v - lo) / (hi - lo));
+  g.font = FONT; g.textBaseline = 'middle';
+  const step = niceStep((hi - lo) / 3);
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    g.strokeStyle = Math.abs(v) < 1e-9 ? C.faint : C.rule; g.lineWidth = 1; g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(W - R, Y(v)); g.stroke();
+    g.fillStyle = C.faint; g.textAlign = 'right'; g.fillText(fmtTick(v, step) + (o.unit || ''), L - 6, Y(v));
+  }
+  (o.limits || []).forEach(v => { if (v > lo && v < hi) {
+    g.strokeStyle = C.danger; g.globalAlpha = .55; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(W - R, Y(v)); g.stroke();
+    g.setLineDash([]); g.globalAlpha = 1; } });
+  g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.fillStyle = C.faint;
+  for (let s = 0; s <= WIN; s += 5) { const x = X(now - s); g.fillText(s ? `−${s}s` : 'now', Math.min(x, W - R - 22), Hh - 2); }
+  series.forEach(s => { if (!s.d.length) return; g.strokeStyle = s.c; g.lineWidth = s.w || 1.75; g.setLineDash(s.dash || []);
+    g.beginPath(); s.d.forEach(([t, v], i) => i ? g.lineTo(X(t), Y(v)) : g.moveTo(X(t), Y(v))); g.stroke(); g.setLineDash([]); });
+}
+function niceStep(x) { const p = Math.pow(10, Math.floor(Math.log10(x))), m = x / p; return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p; }
+function fmtTick(v, step) { return step >= 1 ? v.toFixed(0) : step >= 0.1 ? v.toFixed(1) : v.toFixed(2); }
+
+function horizon(roll, pitch, tilt) {
+  const [g, W, Hh] = fit($('horizon')), cx = W / 2, cy = Hh / 2, R = Math.min(W, Hh) / 2 - 14;
+  g.save(); g.beginPath(); g.arc(cx, cy, R, 0, 2 * Math.PI); g.clip();
+  g.translate(cx, cy); g.rotate(-roll * Math.PI / 180); g.translate(0, pitch * R / 50);
+  g.fillStyle = C.sky; g.fillRect(-3 * R, -6 * R, 6 * R, 6 * R);
+  g.fillStyle = C.ground; g.fillRect(-3 * R, 0, 6 * R, 6 * R);
+  g.strokeStyle = C.ink; g.lineWidth = 1.5; g.beginPath(); g.moveTo(-3 * R, 0); g.lineTo(3 * R, 0); g.stroke();
+  g.font = FONT; g.fillStyle = C.muted; g.strokeStyle = C.muted; g.lineWidth = 1; g.textBaseline = 'middle';
+  for (let p = -40; p <= 40; p += 10) { if (!p) continue; const y = -p * R / 50, w = p % 20 ? R * .12 : R * .24;
+    g.beginPath(); g.moveTo(-w, y); g.lineTo(w, y); g.stroke(); if (!(p % 20)) { g.fillText(Math.abs(p), w + 5, y); } }
+  g.restore();
+  // tilt ring: grey track, coloured arc for tilt magnitude (full circle = 90 degrees)
+  const col = tilt < 15 ? C.safe : tilt < 45 ? C.caution : C.danger;
+  g.lineWidth = 6; g.strokeStyle = C.paper; g.beginPath(); g.arc(cx, cy, R + 7, 0, 2 * Math.PI); g.stroke();
+  g.strokeStyle = col; g.beginPath(); g.arc(cx, cy, R + 7, -Math.PI / 2, -Math.PI / 2 + Math.min(tilt / 90, 1) * 2 * Math.PI); g.stroke();
+  // roll scale ticks at top
+  g.strokeStyle = C.muted; g.lineWidth = 1.5;
+  [-60, -45, -30, -15, 0, 15, 30, 45, 60].forEach(a => { const r = (a - 90) * Math.PI / 180, l = a % 30 ? 6 : 10;
+    g.beginPath(); g.moveTo(cx + Math.cos(r) * (R - 1), cy + Math.sin(r) * (R - 1)); g.lineTo(cx + Math.cos(r) * (R - 1 - l), cy + Math.sin(r) * (R - 1 - l)); g.stroke(); });
+  // roll pointer
+  const pr = (-roll - 90) * Math.PI / 180;
+  g.fillStyle = C.ink; g.beginPath();
+  g.moveTo(cx + Math.cos(pr) * (R - 12), cy + Math.sin(pr) * (R - 12));
+  g.lineTo(cx + Math.cos(pr + .06) * (R - 24), cy + Math.sin(pr + .06) * (R - 24));
+  g.lineTo(cx + Math.cos(pr - .06) * (R - 24), cy + Math.sin(pr - .06) * (R - 24)); g.fill();
+  // fixed aircraft symbol
+  g.strokeStyle = C.ink; g.lineWidth = 3.5; g.lineCap = 'round'; g.beginPath();
+  g.moveTo(cx - R * .55, cy); g.lineTo(cx - R * .18, cy); g.lineTo(cx, cy + 10); g.lineTo(cx + R * .18, cy); g.lineTo(cx + R * .55, cy); g.stroke();
+  g.fillStyle = C.ink; g.beginPath(); g.arc(cx, cy, 3, 0, 2 * Math.PI); g.fill(); g.lineCap = 'butt';
+}
+
+function position() {
+  const [g, W, Hh] = fit($('c-pos'));
+  const fence = (S.limits && S.limits.fence) || 0.8;
+  let span = fence + 0.3; H.xy.forEach(([, [x, y]]) => span = Math.max(span, Math.abs(x) + .2, Math.abs(y) + .2));
+  const s = (Math.min(W, Hh) / 2 - 18) / span, cx = W / 2, cy = Hh / 2;
+  const P = (x, y) => [cx - y * s, cy - x * s];             // +x forward is up, +y left is left
+  g.font = FONT; g.lineWidth = 1;
+  for (let v = -Math.floor(span * 2) / 2; v <= span; v += .5) {
+    g.strokeStyle = Math.abs(v) < 1e-9 ? C.faint : C.rule;
+    let [a, b] = P(v, -span), [c, d] = P(v, span); g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke();
+    [a, b] = P(-span, v); [c, d] = P(span, v); g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke();
+  }
+  // fence
+  const [fx, fy] = P(fence, fence); g.strokeStyle = C.caution; g.setLineDash([5, 4]); g.lineWidth = 1.5;
+  g.strokeRect(fx, fy, 2 * fence * s, 2 * fence * s); g.setLineDash([]);
+  g.fillStyle = C.caution; g.textAlign = 'left'; g.fillText(`fence ±${fence} m`, fx + 6, fy + 14);
+  g.fillStyle = C.faint; g.fillText('grid 0.5 m', 4, Hh - 6);
+  g.textAlign = 'center'; g.fillText('forward', cx, 11);
+  // take-off point
+  g.strokeStyle = C.muted; g.lineWidth = 1.5; g.beginPath(); g.moveTo(cx - 6, cy); g.lineTo(cx + 6, cy); g.moveTo(cx, cy - 6); g.lineTo(cx, cy + 6); g.stroke();
+  // trail, fading with age
+  const pts = H.xy, now = S.t;
+  for (let i = 1; i < pts.length; i++) {
+    const [a, b] = P(...pts[i - 1][1]), [c, d] = P(...pts[i][1]);
+    g.strokeStyle = C.blue; g.globalAlpha = Math.max(.08, 1 - (now - pts[i][0]) / WIN); g.lineWidth = 2;
+    g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke();
+  }
+  g.globalAlpha = 1;
+  // drone with heading
+  const [dx, dy] = P(S.x || 0, S.y || 0), h = -(S.yaw || 0) * Math.PI / 180 - Math.PI / 2;
+  g.fillStyle = C.ink; g.beginPath();
+  g.moveTo(dx + Math.cos(h) * 13, dy + Math.sin(h) * 13);
+  g.lineTo(dx + Math.cos(h + 2.5) * 8, dy + Math.sin(h + 2.5) * 8);
+  g.lineTo(dx + Math.cos(h - 2.5) * 8, dy + Math.sin(h - 2.5) * 8); g.closePath(); g.fill();
+  g.textAlign = 'left';
+}
+
+function motors() {
+  const [g, W, Hh] = fit($('c-mot')), cx = W / 2, cy = Hh / 2 + 4, d = Math.min(W * .24, Hh * .3), r = Math.min(Hh * .14, 30);
+  const pos = { m4: [-1, -1], m1: [1, -1], m3: [-1, 1], m2: [1, 1] };
+  g.strokeStyle = C.rule; g.lineWidth = 5; g.lineCap = 'round'; g.beginPath();
+  g.moveTo(cx - d, cy - d); g.lineTo(cx + d, cy + d); g.moveTo(cx + d, cy - d); g.lineTo(cx - d, cy + d); g.stroke();
+  g.fillStyle = C.sheet; g.strokeStyle = C.ink; g.lineWidth = 1.5; g.beginPath();
+  g.moveTo(cx, cy - 10); g.lineTo(cx + 7, cy + 6); g.lineTo(cx - 7, cy + 6); g.closePath(); g.fill(); g.stroke();
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const [k, [sx, sy]] of Object.entries(pos)) {
+    const p = (S[k] || 0) / 65535, x = cx + sx * d, y = cy + sy * d;
+    g.fillStyle = C.sheet; g.beginPath(); g.arc(x, y, r, 0, 2 * Math.PI); g.fill();
+    g.lineWidth = 6; g.strokeStyle = C.paper; g.beginPath(); g.arc(x, y, r - 3, 0, 2 * Math.PI); g.stroke();
+    g.strokeStyle = p > .9 ? C.danger : p > .75 ? C.caution : C.blue;
+    if (p > 0.002) { g.beginPath(); g.arc(x, y, r - 3, -Math.PI / 2, -Math.PI / 2 + p * 2 * Math.PI); g.stroke(); }
+    g.fillStyle = C.ink; g.font = '600 15px "Barlow Semi Condensed", sans-serif'; g.fillText(Math.round(p * 100) + '%', x, y);
+    g.fillStyle = C.muted; g.font = FONT; g.fillText(k.toUpperCase(), x + sx * (r + 16), y);
+  }
+  g.lineCap = 'butt'; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+  const ms = ['m1', 'm2', 'm3', 'm4'].map(k => (S[k] || 0) / 655.35);
+  const spread = Math.max(...ms) - Math.min(...ms);
+  $('spread').textContent = Math.max(...ms) < 1 ? 'Motors are off.'
+    : spread > 25 ? `Spread ${spread.toFixed(0)} points between motors. Large and steady while hovering can mean a damaged propeller or uneven balance.`
+    : `Spread ${spread.toFixed(0)} points between motors.`;
+}
+
+/* ---------- panels ---------- */
+const fmt = (v, d = 2) => (v === undefined || v === null || Number.isNaN(v)) ? '–' : v.toFixed(d);
+const PM = ['On battery', 'Charging', 'Fully charged', 'Battery low', 'Shutting down'];
+
+function checks() {
+  const sup = S.sup || 0, connected = S.link_state === 'connected', inAir = ['TAKEOFF', 'FLYING', 'LANDING'].includes(S.mode);
+  const minV = (S.limits && S.limits.min_v) || 3.8;
+  const items = [
+    [connected, 'Radio connected', connected ? null : 'Switch the drone on and plug in the Crazyradio.'],
+    [connected ? !!(S.info || {}).flow_deck : null, 'Flow deck detected', 'Mount it underneath, arrow to the front.'],
+    [S.vbat === undefined ? null : S.vbat >= minV || inAir, `Battery at least ${minV} V`, 'Charge over USB, about 40 minutes.'],
+    [connected ? !(sup & SUP.tumbled) : null, 'Upright', 'Set the drone flat on the floor.'],
+    [connected ? !(sup & SUP.locked) : null, 'Not locked', 'An emergency stop locks the drone. Switch it off and on again.'],
+    [connected && !inAir ? Math.abs(S.z || 0) < 0.06 : null, 'Height reads near zero on the floor', 'Wait a moment, or move it off shiny or plain surfaces.'],
+  ];
+  $('checks').innerHTML = items.map(([ok, label, hint]) => {
+    const cls = ok === null ? 'na' : ok ? 'ok' : 'no', mark = ok === null ? '–' : ok ? '✓' : '✕';
+    return `<li class="${cls}"><span class="mark">${mark}</span><span>${label}${cls === 'no' && hint ? `<span class="hint">${hint}</span>` : ''}</span></li>`;
+  }).join('');
+  const bad = items.filter(i => i[0] === false).length, unknown = items.filter(i => i[0] === null).length;
+  const v = $('verdict');
+  if (inAir) { v.textContent = 'In flight'; v.className = 'verdict'; }
+  else if (bad) { v.textContent = bad === 1 ? '1 problem' : `${bad} problems`; v.className = 'verdict no'; }
+  else if (unknown) { v.textContent = 'Waiting for data'; v.className = 'verdict'; }
+  else { v.textContent = 'Ready to fly'; v.className = 'verdict ok'; }
+}
+
+function header() {
+  const st = S.link_state;
+  $('dot').className = 'dot ' + st;
+  const info = S.info || {};
+  $('sub').textContent = st === 'connected'
+    ? [S.uri, info.controller && `${info.controller} controller`, info.firmware && `firmware ${info.firmware}`, S.sim && 'simulation'].filter(Boolean).join(', ')
+    : st === 'connecting' ? `Connecting to ${S.uri}` : 'Searching for the drone';
+  const steps = $('steps'), killed = S.mode === 'KILLED', idx = MODES.indexOf(S.mode);
+  steps.classList.toggle('killed', killed);
+  [...steps.querySelectorAll('li[data-m]')].forEach((li, i) => {
+    li.className = killed ? '' : i < idx ? 'done' : i === idx ? 'now' + (S.mode === 'FLYING' ? ' flying' : '') : '';
+  });
+  $('land').disabled = !['PREFLIGHT', 'TAKEOFF', 'FLYING'].includes(S.mode);
+  const rec = $('rec'); rec.textContent = S.recording ? 'Stop recording' : 'Record'; rec.classList.toggle('rec-on', !!S.recording);
+  $('script').textContent = S.pilot ? `Flown by ${S.pilot}` + (S.phase ? `, ${S.phase.toLowerCase()}` : '') : (S.phase ? S.phase : 'No script flying');
+
+  const b = $('banner'), sup = S.sup || 0;
+  let msg = '', cls = '';
+  if (st !== 'connected') { msg = 'Searching for the drone. Switch it on and check the Crazyradio is plugged in. The page updates by itself once it connects.'; cls = 'info'; }
+  else if (killed || (sup & SUP.locked)) { msg = 'Emergency stop is active. Switch the drone off and on again before the next flight; the station reconnects by itself.'; cls = 'bad'; }
+  else if (sup & SUP.tumbled) { msg = 'The drone is upside down or tilted. Set it flat before taking off.'; cls = 'warn'; }
+  else if (S.vbat !== undefined && S.vbat < ((S.limits || {}).min_v || 3.8) && S.mode === 'IDLE') { msg = `Battery is ${S.vbat.toFixed(2)} V. Charge it to fly; take-off is blocked below ${(S.limits || {}).min_v || 3.8} V.`; cls = 'warn'; }
+  b.textContent = msg; b.className = 'banner' + (msg ? ' show ' + cls : '');
+}
+
+function readouts() {
+  if (S.vbat !== undefined) {
+    const pct = Math.max(0, Math.min(1, (S.vbat - 3.3) / 0.9));
+    $('r-bat').innerHTML = `${S.vbat.toFixed(2)}<small>V</small>`;
+    const bar = $('r-batbar'); bar.style.width = pct * 100 + '%';
+    bar.style.background = S.vbat < 3.6 ? C.danger : S.vbat < 3.8 ? C.caution : C.safe;
+    $('r-batsub').textContent = `about ${Math.round(pct * 100)}%, ${(PM[S.pm_state] || '').toLowerCase()}`;
+  }
+  $('r-z').innerHTML = `${fmt(S.z)}<small>m</small>`;
+  $('r-zsub').textContent = `target ${fmt(S.z_target)} m, laser ${S.zrange_mm !== undefined ? (Math.min(S.zrange_mm, 4000) / 1000).toFixed(2) : '–'} m`;
+  const hs = Math.hypot(S.vx || 0, S.vy || 0);
+  $('r-speed').innerHTML = `${fmt(hs)}<small>m/s</small>`;
+  $('r-vz').textContent = `vertical ${fmt(S.vz)} m/s`;
+  $('r-gyro').textContent = [S.gx, S.gy, S.gz].map(v => v === undefined ? '–' : Math.round(v)).join(' / ');
+  $('r-link').innerHTML = S.link == null ? '–' : `${S.link}<small>%</small>`;
+  $('r-rssi').textContent = S.rssi ? `signal −${S.rssi} dBm` : '–';
+  $('r-squal').textContent = S.squal === undefined ? '–' : S.squal;
+  $('r-time').innerHTML = S.flight_s == null ? '–' : `${S.flight_s.toFixed(1)}<small>s</small>`;
+  $('r-rec').textContent = S.recording ? 'Recording to flight_logs/' : 'Not recording';
+  $('xy').textContent = `x ${fmt(S.x)} m, y ${fmt(S.y)} m`;
+}
+
+function render() {
+  if (S) {
+    const r = S.roll || 0, p = S.pitch || 0;
+    const tilt = Math.acos(Math.min(1, Math.cos(r * Math.PI / 180) * Math.cos(p * Math.PI / 180))) * 180 / Math.PI;
+    $('tilt').innerHTML = `${tilt.toFixed(1)}<small>°</small>`;
+    $('tilt').style.color = tilt < 15 ? C.ink : tilt < 45 ? C.caution : C.danger;
+    $('tiltcap').textContent = tilt < 15 ? 'Tilt from level' : tilt < 45 ? 'Tilt from level, steep' : 'Tilt from level, beyond recovery range of the stock controller';
+    $('roll').textContent = r.toFixed(1) + '°'; $('pitch').textContent = p.toFixed(1) + '°'; $('yaw').textContent = Math.round(S.yaw || 0) + '°';
+    horizon(r, p, tilt);
+    strip($('c-angles'), [{ d: H.roll, c: C.blue }, { d: H.pitch, c: C.caution }], { minSpan: 20, unit: '°', limits: [45, -45], include: [0] });
+    strip($('c-height'), [{ d: H.zt, c: C.ink, dash: [5, 4], w: 1.25 }, { d: H.zr, c: C.violet, w: 1.25 }, { d: H.z, c: C.blue }], { minSpan: 0.3, include: [0] });
+    strip($('c-vel'), [{ d: H.vx, c: C.blue }, { d: H.vy, c: C.teal }, { d: H.vz, c: C.violet }], { minSpan: 0.4, include: [0] });
+    position(); motors(); readouts(); checks(); header();
+  }
+  requestAnimationFrame(render);
+}
+
+/* ---------- data ---------- */
+let lastT = null;
+function connect() {
+  const es = new EventSource('/events');
+  es.onmessage = e => {
+    S = JSON.parse(e.data);
+    if (S.t === undefined || S.t === lastT) return;
+    lastT = S.t;
+    if (S.link_state !== 'connected') return;
+    push(H.roll, S.t, S.roll || 0); push(H.pitch, S.t, S.pitch || 0);
+    push(H.z, S.t, S.z || 0); if (S.z_target !== undefined) push(H.zt, S.t, S.z_target);
+    if (S.zrange_mm !== undefined) push(H.zr, S.t, Math.min(S.zrange_mm, 2000) / 1000);
+    push(H.vx, S.t, S.vx || 0); push(H.vy, S.t, S.vy || 0); push(H.vz, S.t, S.vz || 0);
+    push(H.xy, S.t, [S.x || 0, S.y || 0]);
+  };
+  es.addEventListener('log', e => addEvent(JSON.parse(e.data)));
+  es.onerror = () => {
+    S = Object.assign(S || {}, { link_state: 'offline' });
+    const b = $('banner'); b.textContent = 'The ground station is not running. Start it with: python drone_server.py'; b.className = 'banner show bad';
+  };
+}
+const seen = new Set();
+function addEvent(ev) {
+  if (seen.has(ev.id)) return; seen.add(ev.id);
+  const ul = $('events'), atBottom = ul.scrollTop + ul.clientHeight >= ul.scrollHeight - 8;
+  const li = document.createElement('li'); li.className = ev.kind;
+  li.innerHTML = `<time>${ev.t}</time><span></span>`; li.lastChild.textContent = ev.text;
+  ul.appendChild(li); while (ul.children.length > 300) ul.firstChild.remove();
+  if (atBottom) ul.scrollTop = ul.scrollHeight;
+}
+
+$('fw').onchange = e => $('events').classList.toggle('hide-fw', !e.target.checked);
+const post = path => fetch(path, { method: 'POST' });
+$('kill').onclick = () => post('/kill');
+$('land').onclick = () => post('/land');
+$('rec').onclick = () => post('/record');
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'k' || e.key === 'K') post('/kill');
+  if ((e.key === 'l' || e.key === 'L') && !$('land').disabled) post('/land');
+});
+connect();
+requestAnimationFrame(render);
+</script>
+</body>
+</html>

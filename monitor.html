@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Crazyflie Monitor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #0e1116; --card: #161b22; --line: #262d36; --text: #e6edf3; --dim: #8b949e;
+    --green: #3fb950; --amber: #d29922; --red: #f85149; --blue: #58a6ff; --violet: #bc8cff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 20px;
+           border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 2; }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; font-weight: 600; }
+  .pill { padding: 3px 10px; border-radius: 999px; font-size: 12px; background: var(--line); color: var(--dim);
+          white-space: nowrap; }
+  .pill.on { background: rgba(63,185,80,.15); color: var(--green); }
+  .pill.warn { background: rgba(210,153,34,.15); color: var(--amber); }
+  .pill.bad { background: rgba(248,81,73,.18); color: var(--red); }
+  .spacer { flex: 1; }
+  #phase { font-weight: 600; letter-spacing: .04em; }
+  button { font: inherit; border: 0; border-radius: 8px; cursor: pointer; padding: 8px 14px; }
+  #rec { background: var(--line); color: var(--text); }
+  #rec.on { background: rgba(248,81,73,.18); color: var(--red); }
+  #kill { background: var(--red); color: #fff; font-weight: 700; padding: 10px 22px; letter-spacing: .06em; }
+  #kill:active { transform: scale(.97); }
+  main { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; padding: 16px 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+  .card h2 { margin: 0 0 10px; font-size: 12px; font-weight: 600; color: var(--dim);
+             text-transform: uppercase; letter-spacing: .08em; display: flex; justify-content: space-between; }
+  .wide { grid-column: span 2; }
+  canvas { width: 100%; display: block; }
+  .big { font-size: 34px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .row { display: flex; gap: 18px; align-items: baseline; flex-wrap: wrap; }
+  .kv { color: var(--dim); font-variant-numeric: tabular-nums; }
+  .kv b { color: var(--text); font-weight: 600; }
+  .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 8px 0; }
+  .bar > div { height: 100%; width: 0; transition: width .2s; }
+  .legend span { margin-left: 12px; text-transform: none; letter-spacing: 0; }
+  .legend i { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 4px; }
+  #offline { position: fixed; inset: 0; background: rgba(14,17,22,.85); display: none;
+             align-items: center; justify-content: center; font-size: 18px; color: var(--dim); z-index: 5; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } .wide { grid-column: auto; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Crazyflie Monitor</h1>
+  <span class="pill" id="phase">—</span>
+  <span class="pill" id="b-armed">armed</span>
+  <span class="pill" id="b-flying">flying</span>
+  <span class="pill" id="b-tumbled">tumbled</span>
+  <span class="pill" id="b-crashed">crashed</span>
+  <span class="pill" id="b-locked">locked</span>
+  <span class="spacer"></span>
+  <span class="kv">link <b id="link">—</b></span>
+  <button id="rec">● Record</button>
+  <button id="kill" title="Emergency stop (K key)">KILL</button>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Attitude</h2>
+    <canvas id="horizon" height="200"></canvas>
+    <div class="row" style="margin-top:10px">
+      <div><div class="kv">tilt</div><div class="big" id="tilt">—</div></div>
+      <div class="kv">roll <b id="roll">—</b>°<br>pitch <b id="pitch">—</b>°<br>yaw <b id="yaw">—</b>°</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Height <span class="legend"><span><i style="background:var(--blue)"></i>estimate</span><span><i style="background:var(--violet)"></i>laser</span></span></h2>
+    <canvas id="height" height="200"></canvas>
+    <div class="row" style="margin-top:10px">
+      <div><div class="kv">estimate</div><div class="big" id="z">—</div></div>
+      <div class="kv">laser <b id="zr">—</b> m<br>flow quality <b id="squal">—</b></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Battery <span id="pmstate">—</span></h2>
+    <div class="big" id="vbat">—</div>
+    <div class="bar"><div id="vbar"></div></div>
+    <canvas id="battery" height="150"></canvas>
+    <div class="kv" style="margin-top:6px">full 4.2 V · don't take off below 3.8 V · voltage sags while flying</div>
+  </section>
+
+  <section class="card wide">
+    <h2>Roll &amp; pitch, last 15 s <span class="legend"><span><i style="background:var(--blue)"></i>roll</span><span><i style="background:var(--amber)"></i>pitch</span></span></h2>
+    <canvas id="angles" height="190"></canvas>
+  </section>
+
+  <section class="card">
+    <h2>Motors <span>% of max</span></h2>
+    <canvas id="motors" height="210"></canvas>
+  </section>
+
+  <section class="card wide">
+    <h2>Position, top view <span id="xy">—</span></h2>
+    <canvas id="pos" height="260"></canvas>
+  </section>
+
+  <section class="card">
+    <h2>Radio</h2>
+    <div class="kv">link quality</div><div class="big" id="link2">—</div>
+    <div class="bar"><div id="lbar" style="background:var(--blue)"></div></div>
+    <div class="kv">RSSI <b id="rssi">—</b> dBm (lower is stronger)</div>
+    <div class="kv" style="margin-top:14px">updates <b id="rate">—</b>/s</div>
+  </section>
+</main>
+<div id="offline">Waiting for the drone… (is the Python script running?)</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const C = { blue: css('--blue'), violet: css('--violet'), amber: css('--amber'), green: css('--green'),
+            red: css('--red'), line: css('--line'), dim: css('--dim'), text: css('--text'), card: css('--card') };
+const PM = ['on battery', 'charging', 'charged', 'LOW', 'shutting down'];
+const hist = { roll: [], pitch: [], z: [], zr: [], v: [], xy: [] };
+let last = null, frames = 0;
+
+function fit(cv) {           // sharp canvases on Retina screens
+  const r = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.height / (cv._r || 1);
+  if (cv._w !== w) { cv._r = r; cv._w = w; cv._h = h; cv.width = w * r; cv.height = h * r; }
+  const g = cv.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, cv._h);
+  return [g, w, cv._h];
+}
+function push(a, t, v, win) { a.push([t, v]); while (a.length && a[0][0] < t - win) a.shift(); }
+
+function chart(cv, series, win, opt = {}) {
+  const [g, W, H] = fit(cv), L = 38, B = 18, T = 6;
+  const now = last ? last.t : 0;
+  let lo = opt.min ?? Infinity, hi = opt.max ?? -Infinity;
+  if (opt.min === undefined || opt.max === undefined)
+    series.forEach(s => s.d.forEach(([, v]) => { lo = Math.min(lo, v); hi = Math.max(hi, v); }));
+  if (!isFinite(lo)) { lo = 0; hi = 1; }
+  if (hi - lo < (opt.span || 0.1)) { const m = (hi + lo) / 2, s = (opt.span || 0.1) / 2; lo = m - s; hi = m + s; }
+  const X = t => L + (W - L - 4) * (1 - (now - t) / win), Y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  g.font = '11px -apple-system, sans-serif'; g.fillStyle = C.dim; g.strokeStyle = C.line; g.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const v = lo + (hi - lo) * i / 4, y = Y(v);
+    g.beginPath(); g.moveTo(L, y); g.lineTo(W, y); g.stroke();
+    g.fillText(v.toFixed(opt.dec ?? 2), 0, y + 4);
+  }
+  (opt.bands || []).forEach(([v, col]) => { if (v > lo && v < hi) {
+    g.strokeStyle = col; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(W, Y(v)); g.stroke(); g.setLineDash([]); }});
+  g.fillStyle = C.dim; g.fillText(`-${win}s`, L, H - 3); g.fillText('now', W - 26, H - 3);
+  series.forEach(s => { g.strokeStyle = s.c; g.lineWidth = 2; g.beginPath();
+    s.d.forEach(([t, v], i) => i ? g.lineTo(X(t), Y(v)) : g.moveTo(X(t), Y(v))); g.stroke(); });
+}
+
+function horizon(roll, pitch) {
+  const [g, W, H] = fit($('horizon')), cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 - 6;
+  g.save(); g.beginPath(); g.arc(cx, cy, R, 0, 2 * Math.PI); g.clip();
+  g.translate(cx, cy); g.rotate(-roll * Math.PI / 180); g.translate(0, pitch * R / 45);
+  g.fillStyle = '#1d3b5c'; g.fillRect(-2 * R, -4 * R, 4 * R, 4 * R);   // sky
+  g.fillStyle = '#4a3622'; g.fillRect(-2 * R, 0, 4 * R, 4 * R);        // ground
+  g.strokeStyle = 'rgba(255,255,255,.6)'; g.lineWidth = 1; g.fillStyle = 'rgba(255,255,255,.6)'; g.font = '10px sans-serif';
+  for (let p = -60; p <= 60; p += 15) { const y = -p * R / 45, w = p ? R * .25 : R * 2;
+    g.beginPath(); g.moveTo(-w, y); g.lineTo(w, y); g.stroke(); if (p) g.fillText(p, w + 4, y + 3); }
+  g.restore();
+  g.strokeStyle = C.amber; g.lineWidth = 3; g.beginPath();                  // fixed drone symbol
+  g.moveTo(cx - R * .5, cy); g.lineTo(cx - R * .15, cy); g.lineTo(cx, cy + 8); g.lineTo(cx + R * .15, cy); g.lineTo(cx + R * .5, cy); g.stroke();
+  g.strokeStyle = C.line; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, R, 0, 2 * Math.PI); g.stroke();
+}
+
+function motors(m) {             // Crazyflie X layout, front = up: M4 front-left, M1 front-right, M3 back-left, M2 back-right
+  const [g, W, H] = fit($('motors')), cx = W / 2, cy = H / 2, d = Math.min(W, H) * .27;
+  const pos = { m4: [-1, -1], m1: [1, -1], m3: [-1, 1], m2: [1, 1] };
+  g.strokeStyle = C.line; g.lineWidth = 6; g.beginPath();
+  g.moveTo(cx - d, cy - d); g.lineTo(cx + d, cy + d); g.moveTo(cx + d, cy - d); g.lineTo(cx - d, cy + d); g.stroke();
+  g.fillStyle = C.dim; g.font = '11px sans-serif'; g.textAlign = 'center'; g.fillText('▲ front', cx, 12);
+  for (const [k, [sx, sy]] of Object.entries(pos)) {
+    const p = (m[k] || 0) / 65535, x = cx + sx * d, y = cy + sy * d, r = Math.min(W, H) * .12;
+    g.fillStyle = C.card; g.beginPath(); g.arc(x, y, r, 0, 2 * Math.PI); g.fill();
+    g.strokeStyle = C.line; g.lineWidth = 6; g.beginPath(); g.arc(x, y, r, 0, 2 * Math.PI); g.stroke();
+    g.strokeStyle = p > .9 ? C.red : p > .7 ? C.amber : C.green;
+    g.beginPath(); g.arc(x, y, r, -Math.PI / 2, -Math.PI / 2 + p * 2 * Math.PI); g.stroke();
+    g.fillStyle = C.text; g.font = '600 13px sans-serif'; g.fillText(Math.round(p * 100) + '%', x, y + 4);
+    g.fillStyle = C.dim; g.font = '10px sans-serif'; g.fillText(k.toUpperCase(), x + sx * (r + 14), y + 4);
+  }
+  g.textAlign = 'left';
+}
+
+function position() {
+  const [g, W, H] = fit($('pos')), pts = hist.xy;
+  let span = 0.5; pts.forEach(([, [x, y]]) => span = Math.max(span, Math.abs(x) + .2, Math.abs(y) + .2));
+  span = Math.ceil(span * 2) / 2;                       // round up to 0.5 m
+  const s = (Math.min(W, H) / 2 - 14) / span, cx = W / 2, cy = H / 2;
+  const P = (x, y) => [cx - y * s, cy - x * s];          // +x forward (up), +y left
+  g.strokeStyle = C.line; g.lineWidth = 1; g.fillStyle = C.dim; g.font = '10px sans-serif';
+  for (let v = -span; v <= span + 1e-9; v += .5) {
+    let [a, b] = P(v, -span), [c, d] = P(v, span); g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke();
+    [a, b] = P(-span, v); [c, d] = P(span, v); g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke();
+  }
+  g.fillText(`grid 0.5 m · ▲ +x (forward) · ◀ +y`, 6, H - 6);
+  g.strokeStyle = C.blue; g.lineWidth = 2; g.beginPath();
+  pts.forEach(([, [x, y]], i) => { const [a, b] = P(x, y); i ? g.lineTo(a, b) : g.moveTo(a, b); }); g.stroke();
+  if (pts.length) { const [a, b] = P(...pts[pts.length - 1][1]);
+    g.fillStyle = C.amber; g.beginPath(); g.arc(a, b, 6, 0, 2 * Math.PI); g.fill(); }
+  g.fillStyle = C.dim; g.beginPath(); g.arc(cx, cy, 3, 0, 2 * Math.PI); g.fill();   // take-off point
+}
+
+function pill(id, on, cls = 'on') { $(id).className = 'pill' + (on ? ' ' + cls : ''); }
+const fmt = (v, d = 1) => v === undefined || v === null ? '—' : v.toFixed(d);
+
+function render() {
+  if (!last) return requestAnimationFrame(render);
+  const s = last, sup = s.sup || 0;
+  $('phase').textContent = s.phase;
+  pill('phase', true, s.killed ? 'bad' : (sup & 16) ? 'warn' : 'on');
+  pill('b-armed', sup & 2, 'warn'); pill('b-flying', sup & 16, 'warn');
+  pill('b-tumbled', sup & 32, 'bad'); pill('b-locked', sup & 64, 'bad'); pill('b-crashed', sup & 128, 'bad');
+
+  const r = s.roll || 0, p = s.pitch || 0;
+  const tilt = Math.acos(Math.cos(r * Math.PI / 180) * Math.cos(p * Math.PI / 180)) * 180 / Math.PI;
+  $('tilt').textContent = tilt.toFixed(1) + '°';
+  $('tilt').style.color = tilt < 15 ? C.green : tilt < 45 ? C.amber : C.red;
+  $('roll').textContent = fmt(s.roll); $('pitch').textContent = fmt(s.pitch); $('yaw').textContent = fmt(s.yaw);
+  horizon(r, p);
+  chart($('angles'), [{ d: hist.roll, c: C.blue }, { d: hist.pitch, c: C.amber }], 15,
+        { span: 20, dec: 0, bands: [[45, C.red], [-45, C.red], [0, C.dim]] });
+
+  $('z').textContent = fmt(s.z, 2) + ' m'; $('zr').textContent = s.zrange_mm !== undefined ? (s.zrange_mm / 1000).toFixed(2) : '—';
+  $('squal').textContent = s.squal ?? '—';
+  chart($('height'), [{ d: hist.z, c: C.blue }, { d: hist.zr, c: C.violet }], 20, { span: .3 });
+
+  if (s.vbat !== undefined) {
+    const pct = Math.max(0, Math.min(1, (s.vbat - 3.3) / .9));
+    $('vbat').textContent = s.vbat.toFixed(2) + ' V  ·  ~' + Math.round(pct * 100) + '%';
+    $('vbar').style.width = pct * 100 + '%';
+    $('vbar').style.background = s.vbat < 3.6 ? C.red : s.vbat < 3.8 ? C.amber : C.green;
+    $('pmstate').textContent = PM[s.pm_state] ?? '—';
+    chart($('battery'), [{ d: hist.v, c: C.green }], 60, { span: .2, bands: [[3.8, C.amber]] });
+  }
+  motors(s);
+  $('xy').textContent = `x ${fmt(s.x, 2)}  y ${fmt(s.y, 2)} m`;
+  position();
+
+  const lq = s.link; $('link').textContent = lq == null ? '—' : Math.round(lq) + '%';
+  $('link2').textContent = $('link').textContent; $('lbar').style.width = (lq || 0) + '%';
+  $('rssi').textContent = s.rssi ? '-' + s.rssi : '—';
+  $('rec').className = s.recording ? 'on' : ''; $('rec').textContent = s.recording ? '■ Stop recording' : '● Record';
+  requestAnimationFrame(render);
+}
+
+const es = new EventSource('/events');
+es.onopen = () => $('offline').style.display = 'none';
+es.onerror = () => $('offline').style.display = 'flex';
+es.onmessage = e => {
+  const s = JSON.parse(e.data); frames++;
+  if (s.t === undefined) { last = s; return; }
+  if (!last || s.t !== last.t) {
+    push(hist.roll, s.t, s.roll ?? 0, 15); push(hist.pitch, s.t, s.pitch ?? 0, 15);
+    push(hist.z, s.t, s.z ?? 0, 20);
+    if (s.zrange_mm !== undefined) push(hist.zr, s.t, Math.min(s.zrange_mm, 4000) / 1000, 20);
+    if (s.vbat !== undefined) push(hist.v, s.t, s.vbat, 60);
+    push(hist.xy, s.t, [s.x ?? 0, s.y ?? 0], 20);
+  }
+  last = s;
+};
+setInterval(() => { $('rate').textContent = frames; frames = 0; }, 1000);
+
+const kill = () => fetch('/kill', { method: 'POST' });
+$('kill').onclick = kill;
+$('rec').onclick = () => fetch('/record', { method: 'POST' });
+addEventListener('keydown', e => { if (e.key === 'k' || e.key === 'K') kill(); });
+requestAnimationFrame(render);
+</script>
+</body>
+</html>

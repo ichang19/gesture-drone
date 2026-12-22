@@ -11,3 +11,4 @@ cf_cache/
 drone_log.csv
 drone_log.png
 finger_config.json
+*.uf2
