@@ -139,6 +139,7 @@
     <li data-m="FLYING">Flying</li><li data-m="LANDING">Landing</li><li class="kill-step">Emergency stop</li>
   </ol>
   <div class="actions">
+    <button class="btn" id="recover" hidden>Clear crash</button>
     <button class="btn" id="rec">Record</button>
     <button class="btn" id="land" disabled>Land<kbd>L</kbd></button>
     <button class="kill" id="kill" title="Emergency stop: motors off immediately">Kill<kbd>K</kbd></button>
@@ -363,6 +364,8 @@ function checks() {
     [S.vbat === undefined ? null : S.vbat >= minV || inAir, `Battery at least ${minV} V`, 'Charge over USB, about 40 minutes.'],
     [connected ? !(sup & SUP.tumbled) : null, 'Upright', 'Set the drone flat on the floor.'],
     [connected ? !(sup & SUP.locked) : null, 'Not locked', 'An emergency stop locks the drone. Switch it off and on again.'],
+    [connected ? !(sup & SUP.crashed) : null, 'No crash recorded', 'Check it is undamaged, then press Clear crash, or switch it off and on.'],
+    [connected ? !(S.stale || []).length : null, 'Readings are live', 'Readings stopped updating. Switch the drone off and on.'],
     [connected && !inAir ? Math.abs(S.z || 0) < 0.06 : null, 'Height reads near zero on the floor', 'Wait a moment, or move it off shiny or plain surfaces.'],
   ];
   $('checks').innerHTML = items.map(([ok, label, hint]) => {
@@ -390,6 +393,7 @@ function header() {
     li.className = killed ? '' : i < idx ? 'done' : i === idx ? 'now' + (S.mode === 'FLYING' ? ' flying' : '') : '';
   });
   $('land').disabled = !['PREFLIGHT', 'TAKEOFF', 'FLYING'].includes(S.mode);
+  $('recover').hidden = !((S.sup || 0) & SUP.crashed) || !['IDLE', 'KILLED'].includes(S.mode);
   const rec = $('rec'); rec.textContent = S.recording ? 'Stop recording' : 'Record'; rec.classList.toggle('rec-on', !!S.recording);
   $('script').textContent = S.pilot ? `Flown by ${S.pilot}` + (S.phase ? `, ${S.phase.toLowerCase()}` : '') : (S.phase ? S.phase : 'No script flying');
 
@@ -397,6 +401,8 @@ function header() {
   let msg = '', cls = '';
   if (st !== 'connected') { msg = 'Searching for the drone. Switch it on and check the Crazyradio is plugged in. The page updates by itself once it connects.'; cls = 'info'; }
   else if (killed || (sup & SUP.locked)) { msg = 'Emergency stop is active. Switch the drone off and on again before the next flight; the station reconnects by itself.'; cls = 'bad'; }
+  else if ((S.stale || []).length) { msg = `Readings stopped updating (${S.stale.join(', ')}), so what you see may be old. Switch the drone off and on; the station reconnects by itself.`; cls = 'bad'; }
+  else if (sup & SUP.crashed) { msg = 'The drone registered a crash and will not take off. Check it is upright and undamaged, then press Clear crash.'; cls = 'warn'; }
   else if (sup & SUP.tumbled) { msg = 'The drone is upside down or tilted. Set it flat before taking off.'; cls = 'warn'; }
   else if (S.vbat !== undefined && S.vbat < ((S.limits || {}).min_v || 3.8) && S.mode === 'IDLE') { msg = `Battery is ${S.vbat.toFixed(2)} V. Charge it to fly; take-off is blocked below ${(S.limits || {}).min_v || 3.8} V.`; cls = 'warn'; }
   b.textContent = msg; b.className = 'banner' + (msg ? ' show ' + cls : '');
@@ -477,6 +483,7 @@ const post = path => fetch(path, { method: 'POST' });
 $('kill').onclick = () => post('/kill');
 $('land').onclick = () => post('/land');
 $('rec').onclick = () => post('/record');
+$('recover').onclick = () => post('/recover');
 addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT') return;
   if (e.key === 'k' || e.key === 'K') post('/kill');

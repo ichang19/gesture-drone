@@ -98,14 +98,32 @@ class Hub:
         self._event_id = 0
         self.listeners = []       # queues of SSE clients
         self.recorder = Recorder(self)
+        self.last_rx = {}         # log block name -> time of last packet
+        self.connected_at = time.time()
+
+    def clear_telemetry(self):
+        """Forget readings from a previous connection, so nothing stale is shown."""
+        with self.lock:
+            for k in SHORT.values():
+                self.state.pop(k, None)
+            self.last_rx = {}
+            self.connected_at = time.time()
+            self.state["stale"] = []
+
+    def stale_blocks(self, max_age=2.0):
+        with self.lock:
+            now = time.time()   # a block with no packet yet counts from the moment we connected
+            return [b for b, _, _ in LOG_BLOCKS if now - self.last_rx.get(b, self.connected_at) > max_age]
 
     def now(self):
         return round(time.time() - self.t0, 3)
 
-    def update(self, values, record=False):
+    def update(self, values, record=False, block=None):
         with self.lock:
             self.state.update(values)
             self.state["t"] = self.now()
+            if block:
+                self.last_rx[block] = time.time()
             if record:
                 self.recorder.write(self.state)
 
@@ -212,6 +230,7 @@ class RealLink:
             return
 
         self.cf = cf
+        self.hub.clear_telemetry()
         # firmware console -> event log
         buf = {"s": ""}
 
@@ -233,8 +252,10 @@ class RealLink:
                 cf.log.add_config(lc)
                 record = name == "pose"
                 lc.data_received_cb.add_callback(
-                    lambda ts, data, conf, record=record: self.hub.update(
-                        {SHORT[k]: v for k, v in data.items()}, record=record))
+                    lambda ts, data, conf, record=record, block=name: self.hub.update(
+                        {SHORT[k]: v for k, v in data.items()}, record=record, block=block))
+                lc.error_cb.add_callback(
+                    lambda conf, msg: self.hub.event("warn", f"Log block {conf.name} error: {msg}"))
                 lc.start()
             except Exception as e:
                 self.hub.event("warn", f"Could not start log block {name}: {e}")
@@ -272,6 +293,10 @@ class RealLink:
     def stop_motors(self):
         self.cf.commander.send_stop_setpoint()
         self.cf.commander.send_notify_setpoint_stop()
+
+    def recover_crash(self):
+        if self.cf:
+            self.cf.supervisor.send_crash_recovery_request()
 
     def emergency_stop(self):
         if self.cf:
@@ -313,7 +338,8 @@ class SimLink:
             self.hub.update({"x": s["x"], "y": s["y"], "z": s["z"], "roll": s["roll"], "pitch": s["pitch"],
                              "yaw": s["yaw"], "vx": s["vx"], "vy": s["vy"], "vz": s["vz"],
                              "gx": random.gauss(0, 1.5), "gy": random.gauss(0, 1.5), "gz": random.gauss(0, 1)},
-                            record=n % 2 == 0)
+                            record=n % 2 == 0, block="pose")
+            self.hub.last_rx["rates"] = time.time()
             if n % 5 == 0:
                 hover = 0.45 + 0.05 * (4.2 - s["vbat"])
                 m = [0] * 4
@@ -330,7 +356,7 @@ class SimLink:
                                  "m3": int(clamp(m[2], 0, 1) * 65535), "m4": int(clamp(m[3], 0, 1) * 65535),
                                  "zrange_mm": int(s["z"] * 1000 + random.gauss(0, 3)), "sup": sup,
                                  "squal": 0 if s["z"] < 0.08 else random.randint(90, 120),
-                                 "rssi": random.randint(38, 46), "pm_state": 0, "link": 100})
+                                 "rssi": random.randint(38, 46), "pm_state": 0, "link": 100}, block="health")
             time.sleep(dt)
 
     def _step(self, dt):
@@ -372,6 +398,9 @@ class SimLink:
             self.cmd = None
         self.s["motors_on"] = False
 
+    def recover_crash(self):
+        pass
+
     def emergency_stop(self):
         self.stop_motors()
         self.s["locked"] = True
@@ -399,6 +428,7 @@ class FlightManager:
         self.last_cmd = 0.0
         self.takeoff_t = None
         self.land_t = None
+        self._stale_warned = False
         threading.Thread(target=self._loop, daemon=True).start()
 
     # --- requests
@@ -417,6 +447,13 @@ class FlightManager:
             problems.append("The drone is locked after an emergency stop. Switch it off and on again.")
         if sup & SUP_TUMBLED:
             problems.append("The drone is upside down or tilted. Put it flat on the ground.")
+        if sup & SUP_CRASHED:
+            problems.append("The drone registered a crash. Press Clear crash on the dashboard, "
+                            "or switch the drone off and on.")
+        stale = self.hub.stale_blocks()
+        if stale:
+            problems.append(f"Readings have stopped updating ({', '.join(stale)}). "
+                            "Switch the drone off and on so the station reconnects.")
         return problems
 
     def takeoff(self, client, height):
@@ -475,6 +512,16 @@ class FlightManager:
                 return
             self.mode, self.v = "LANDING", (0, 0, 0, 0)
         self.hub.event("info", f"Landing requested by {source}")
+
+    def recover_crash(self, source):
+        with self.lock:
+            if self.mode not in ("IDLE", "KILLED"):
+                return
+        if not (self.hub.get("sup", 0) & SUP_CRASHED):
+            self.hub.event("info", "No crash to clear")
+            return
+        self.link.recover_crash()
+        self.hub.event("info", f"Crash recovery requested by {source}. Check the drone is upright and undamaged.")
 
     def kill(self, source):
         self.link.emergency_stop()
@@ -555,7 +602,11 @@ class FlightManager:
         with self.lock:
             flight_s = round(time.time() - self.takeoff_t, 1) if self.takeoff_t and self.mode in (
                 "TAKEOFF", "FLYING", "LANDING") else None
-            self.hub.set(mode=self.mode, pilot=self.pilot, flight_s=flight_s, target_h=round(self.target_h, 2),
+            stale = self.hub.stale_blocks() if self.link.connected.is_set() else []
+            if stale and not self._stale_warned:
+                self.hub.event("warn", f"Readings stopped updating: {', '.join(stale)}")
+            self._stale_warned = bool(stale)
+            self.hub.set(stale=stale, mode=self.mode, pilot=self.pilot, flight_s=flight_s, target_h=round(self.target_h, 2),
                          limits={"fence": FENCE_XY, "max_speed": MAX_SPEED, "min_v": MIN_TAKEOFF_V})
 
 
@@ -581,7 +632,8 @@ def serve_web(hub, fm):
         def do_POST(self):
             actions = {"/kill": lambda: fm.kill("dashboard"),
                        "/land": lambda: fm.land("dashboard"),
-                       "/record": lambda: hub.recorder_toggle()}
+                       "/record": lambda: hub.recorder_toggle(),
+                       "/recover": lambda: fm.recover_crash("dashboard")}
             if self.path not in actions:
                 self.send_error(404)
                 return
