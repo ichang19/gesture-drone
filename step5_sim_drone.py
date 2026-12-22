@@ -23,7 +23,7 @@ import numpy as np
 
 from step1_see_hand import ensure_model, make_detector, to_pixels
 from step2_gestures import Debouncer, classify
-from step2b_finger_angles import (FingerStates, draw_hand_states, finger_bends,
+from step2b_finger_angles import (FingerStates, HandView, draw_hand_states, finger_bends, name_gesture,
                                   palm_facing, thumb_out)
 from step3_measure_noise import palm_center
 from step4_kalman_hand import HandFilter
@@ -34,7 +34,6 @@ BOX_Z = (0.3, 1.2)         # height above the floor
 TAKEOFF_HEIGHT = 0.5
 MAX_SPEED = 1.0            # m/s (lower this for the first real-drone tests)
 FOLLOW_GAIN = 3.0          # P controller: velocity = gain * (target - position)
-GESTURE_MIN_FACING = -0.3  # read gestures at any angle except clearly the back of the hand
 NO_HAND_LAND_AFTER = 10.0  # seconds
 
 
@@ -128,7 +127,8 @@ class FlightLogic:
                 self.state = s = "LANDING"
 
         # Gesture-driven transitions.
-        if new_gesture == "FIST" and s in ("TAKING_OFF", "HOVER", "FOLLOW"):
+        # A fist lands from either side of the hand: landing should never depend on hand angle.
+        if new_gesture in ("FIST", "FIST_BACK") and s in ("TAKING_OFF", "HOVER", "FOLLOW"):
             self.state = s = "LANDING"
         elif new_gesture == "THUMBS_UP" and s == "LANDED":
             self.drone.take_off()
@@ -217,6 +217,7 @@ def main():
     drone = SimDrone()
     logic = FlightLogic(drone)
     fingers = FingerStates()
+    view = HandView()
     gestures = Debouncer()
     hand_filter = HandFilter()
     start = last = time.time()
@@ -239,12 +240,12 @@ def main():
             side = result.handedness[0][0].category_name if result.handedness else "Right"
             # Position is reliable from any angle, so always use it.
             meas = palm_center(result.hand_landmarks[0])
-            # Finger readings are not reliable from behind, so only gestures are gated.
-            trusted = palm_facing(world, side) > GESTURE_MIN_FACING
+            # Gestures from the back of the hand get their own names (POINT_BACK, ...).
+            view_side = view.update(palm_facing(world, side))
+            trusted = view_side == "FRONT"
             up = fingers.update(finger_bends(world), thumb_out(world))
             draw_hand_states(frame, to_pixels(result.hand_landmarks[0], w, h), up)
-            if trusted:
-                raw_gesture = classify(up)
+            raw_gesture = name_gesture(up, view_side)
 
         gesture = gestures.update(raw_gesture)
         fx, fy, _, _, lost = hand_filter.step(now, meas)
@@ -253,8 +254,8 @@ def main():
         logic.update(gesture, target, hand_visible=not lost, now=now)
         drone.step(dt)
 
-        cv2.putText(frame, f"gesture: {gesture}   {'' if trusted else '(back of hand: gestures paused)'}",
-                    (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0) if trusted else (0, 0, 255), 2)
+        cv2.putText(frame, f"gesture: {gesture}   ({'palm' if trusted else 'back of hand'})",
+                    (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0) if trusted else (255, 140, 0), 2)
         cv2.imshow("Camera (your hand)", frame)
         cv2.imshow("Simulated drone (side view)", draw_world(logic, target, gesture))
 

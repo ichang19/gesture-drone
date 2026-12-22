@@ -26,7 +26,7 @@ CONFIG_PATH = "finger_config.json"
 
 # Which fingers are up (True), down (False) or don't-care (None) in each pose.
 POSES = {
-    "open":   {"thumb": True,  "index": True,  "middle": True,  "ring": True,  "pinky": True},
+    "open":   {"thumb": None,  "index": True,  "middle": True,  "ring": True,  "pinky": True},
     "fist":   {"thumb": False, "index": False, "middle": False, "ring": False, "pinky": False},
     "point":  {"thumb": None,  "index": True,  "middle": False, "ring": False, "pinky": False},
     "thumbs": {"thumb": True,  "index": False, "middle": False, "ring": False, "pinky": False},
@@ -72,9 +72,15 @@ def compute_config(samples):
     t_dn = [t for pose, _, t in samples if POSES[pose]["thumb"] is False]
     if len(t_up) >= 10 and len(t_dn) >= 10:
         down_below, up_above, gap = split_threshold(t_dn, t_up)
-        cfg["THUMB_OUT_UP"] = round(up_above, 3)
-        cfg["THUMB_OUT_DOWN"] = round(down_below, 3)
-        report.append(f"thumb out: up ~{np.median(t_up):.2f}, down ~{np.median(t_dn):.2f}, gap {gap:.2f} -> "
+        if gap <= 0:
+            # A few frames overlap (e.g. caught mid-movement). Split between the two medians
+            # instead, with a hysteresis band of 30% of the distance between them.
+            m_dn, m_up = float(np.median(t_dn)), float(np.median(t_up))
+            mid, band = (m_dn + m_up) / 2, 0.15 * (m_up - m_dn)
+            down_below, up_above = mid - band, mid + band
+        cfg["THUMB_REACH_UP"] = round(up_above, 3)
+        cfg["THUMB_REACH_DOWN"] = round(down_below, 3)
+        report.append(f"thumb reach: up ~{np.median(t_up):.2f}, down ~{np.median(t_dn):.2f}, gap {gap:.2f} -> "
                       f"UP above {up_above:.2f}, DOWN below {down_below:.2f}"
                       + ("   WARNING: overlap" if gap <= 0 else ""))
     return cfg, report

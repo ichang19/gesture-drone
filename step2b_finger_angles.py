@@ -38,6 +38,31 @@ DOWN_ABOVE = {"thumb": 65, "index": 90, "middle": 90, "ring": 90, "pinky": 90}
 # Palm direction check. Fingers are only trusted when the palm faces the camera.
 # facing = +1 palm straight at the camera, 0 = sideways, -1 = back of the hand.
 MIN_FACING = 0.5          # about 60 degrees from straight-on; raise to be stricter
+# Which side of the hand faces the camera, with hysteresis so sideways hands don't flicker:
+BACK_BELOW = -0.3          # switch to BACK when facing drops below this ...
+FRONT_ABOVE = -0.1         # ... and back to FRONT once it rises above this
+
+
+class HandView:
+    """Remembers FRONT or BACK; only switches when the hand clearly turns."""
+
+    def __init__(self):
+        self.side = "FRONT"
+
+    def update(self, facing):
+        if self.side == "FRONT" and facing < BACK_BELOW:
+            self.side = "BACK"
+        elif self.side == "BACK" and facing > FRONT_ABOVE:
+            self.side = "FRONT"
+        return self.side
+
+
+def name_gesture(up, side):
+    """POINT, FIST, ... seen from the front; POINT_BACK, FIST_BACK, ... from the back."""
+    g = classify(up)
+    if g is None:
+        return None
+    return g if side == "FRONT" else g + "_BACK"
 PALM_SIGN = 1             # if it says BACK when your palm faces the camera, set to -1
 
 
@@ -74,10 +99,11 @@ def finger_bends(world):
     return bends
 
 
-# The thumb can be straight but tucked across the palm, so it also has to be
-# OUT: its tip far from the index base, relative to hand size (3D, in meters).
-THUMB_OUT_UP = 0.55       # becomes UP above this ...
-THUMB_OUT_DOWN = 0.40     # ... and down again below this (hysteresis)
+# The thumb can be straight but wrapped across the fist, so it also has to be
+# OUT: its tip far from the middle joints of the index and middle fingers,
+# relative to hand size (3D, in meters). In a fist the thumb lies on those joints.
+THUMB_OUT_UP = 0.50       # becomes UP above this ...
+THUMB_OUT_DOWN = 0.38     # ... and down again below this (hysteresis)
 
 
 def _load_calibration(path="finger_config.json"):
@@ -91,8 +117,9 @@ def _load_calibration(path="finger_config.json"):
         cfg = json.load(f)
     UP_BELOW.update(cfg.get("UP_BELOW", {}))
     DOWN_ABOVE.update(cfg.get("DOWN_ABOVE", {}))
-    THUMB_OUT_UP = cfg.get("THUMB_OUT_UP", THUMB_OUT_UP)
-    THUMB_OUT_DOWN = cfg.get("THUMB_OUT_DOWN", THUMB_OUT_DOWN)
+    # THUMB_REACH_* replaces the older THUMB_OUT_* measure; old values are ignored.
+    THUMB_OUT_UP = cfg.get("THUMB_REACH_UP", THUMB_OUT_UP)
+    THUMB_OUT_DOWN = cfg.get("THUMB_REACH_DOWN", THUMB_OUT_DOWN)
     print(f"Loaded your calibrated finger thresholds from {path}")
 
 
@@ -102,7 +129,9 @@ _load_calibration()
 def thumb_out(world):
     def d(a, b):
         return math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2)
-    return d(world[4], world[5]) / max(d(world[0], world[9]), 1e-6)
+    # closest distance from the thumb tip (4) to the index/middle middle joints (6, 7, 10, 11)
+    nearest = min(d(world[4], world[j]) for j in (6, 7, 10, 11))
+    return nearest / max(d(world[0], world[9]), 1e-6)
 
 
 class FingerStates:
@@ -155,6 +184,7 @@ def main():
     if not cam.isOpened():
         raise SystemExit("Could not open the webcam.")
     states = FingerStates()
+    view = HandView()
     gesture_debouncer = Debouncer()
     count_debouncer = Debouncer(hold=6)
     start = time.time()
@@ -175,12 +205,8 @@ def main():
             world = result.hand_world_landmarks[0]                  # 3D, for measuring
             hand_side = result.handedness[0][0].category_name if result.handedness else "Right"
             facing = palm_facing(world, hand_side)
-            if facing > MIN_FACING:
-                label, color = "FRONT (trusted)", (0, 220, 0)
-            elif facing > -MIN_FACING:
-                label, color = "SIDEWAYS (ignored)", (0, 200, 255)
-            else:
-                label, color = "BACK (ignored)", (0, 0, 230)
+            side = view.update(facing)
+            label, color = ("FRONT", (0, 220, 0)) if side == "FRONT" else ("BACK", (255, 140, 0))
             cv2.putText(frame, f"palm: {label}  facing={facing:+.2f}", (10, 110),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
 
@@ -191,12 +217,8 @@ def main():
                         (10, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
             draw_hand_states(frame, points, up)
             draw_panel(frame, bends, up)
-            if facing > MIN_FACING:          # only trust fingers when the palm faces us
-                raw = classify(up)
-                stable_count = count_debouncer.update(sum(up.values()))
-            else:
-                raw = None                   # unreliable view: act like no hand
-                stable_count = count_debouncer.update(None)
+            raw = name_gesture(up, side)     # e.g. POINT from the front, POINT_BACK from the back
+            stable_count = count_debouncer.update(sum(up.values()))
             if stable_count is not None:
                 cv2.putText(frame, str(stable_count), (w - 80, 80), cv2.FONT_HERSHEY_SIMPLEX, 2.5, (255, 0, 255), 5)
 
