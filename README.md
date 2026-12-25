@@ -63,7 +63,7 @@ flowchart LR
 - **Thumbs-up read as a fist.** Calibration showed the thumb's bend and its distance to the index knuckle overlap between the two poses. Measuring the distance to the middle joints of the index and middle fingers separated them by a factor of three.
 - **The filter ran off the screen.** After the hand disappeared, the Kalman filter kept extrapolating the last velocity. It now resets after 0.5 s without a hand.
 - **The radio wasn't detected.** The Crazyradio 2.0 shipped in its bootloader with a different USB ID; flashing firmware 5.6 fixed it.
-- **The drone silently refused to fly.** After a high flight it set its crash flag, and my ground station kept sending take-off commands without checking it. Take-off now checks every status flag and the age of every reading first, and says why it refuses.
+- **The drone silently refused to fly.** The first gesture take-off tipped over at about 0.2 m, and the drone set its crash flag and cut the motors. I still don't know why it tipped. My ground station kept sending take-off commands without checking the flag. Take-off now checks every status flag and the age of every reading first, and says why it refuses.
 
 ## Repository layout
 
