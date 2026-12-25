@@ -12,3 +12,12 @@ drone_log.csv
 drone_log.png
 finger_config.json
 *.uf2
+
+# figures for the README are kept; other plots stay ignored
+!docs/*.png
+
+# video sources (too big for git); docs/demo.mp4 is the shareable copy
+*.mov
+*.fcpbundle/
+gesture drone demo video (share).mp4
+_claude_review/
