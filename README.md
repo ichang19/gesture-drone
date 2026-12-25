@@ -56,6 +56,8 @@ flowchart LR
 
 ![Raw and Kalman-filtered palm position while waving](docs/kalman_plot.png)
 
+**Latency, gesture to command: about 0.4 s.** Counted frame by frame in the 30 fps screen recording, from the finished gesture appearing in the camera window to the flight state changing: 12 frames for one take-off and 13 for one landing. Most of it is the deliberate 10-frame debounce, so one misread frame can't launch or land the drone. The count excludes the camera and MediaPipe delay before a frame appears on screen, and the drone's own response.
+
 ## Problems I ran into
 
 - **Thumbs-up read as a fist.** Calibration showed the thumb's bend and its distance to the index knuckle overlap between the two poses. Measuring the distance to the middle joints of the index and middle fingers separated them by a factor of three.
