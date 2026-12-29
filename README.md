@@ -6,6 +6,8 @@ Fly a Crazyflie 2.1 Brushless with hand gestures seen by a laptop webcam: thumbs
 
 Full demo with the monitoring dashboard (69 s): [docs/demo.mp4](docs/demo.mp4)
 
+**Full report:** [Gesture-Controlled Nano-Drone with Kalman-Filtered Hand Tracking](https://docs.google.com/document/d/1ZqtzDEZ3S4FCqLhhy96OGrzdM1uk_YoWxUTQF1uj55k/edit)
+
 ## What it does
 
 | Gesture | Effect |
