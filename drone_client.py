@@ -25,7 +25,8 @@ class DroneError(RuntimeError):
 
 
 class Drone:
-    def __init__(self, name="script"):
+    def __init__(self, name="script", log_dir=None):
+        self._log_dir = str(log_dir) if log_dir else None   # None = the ground station's own flight_logs/
         try:
             self._conn = Client(ADDR, authkey=AUTHKEY)
         except ConnectionRefusedError:
@@ -57,7 +58,7 @@ class Drone:
 
     # ---- flying
     def takeoff(self, height=0.3, wait=True, timeout=20):
-        self._call("takeoff", height)
+        self._call("takeoff", height, *([self._log_dir] if self._log_dir else []))
         if wait:
             self._wait_mode({"FLYING"}, timeout, "take off")
 
@@ -68,8 +69,17 @@ class Drone:
     def set_height(self, z):
         return self._call("set_height", z)
 
-    def land(self, wait=True, timeout=20):
-        self._call("land")
+    def rl(self, name, value):
+        """Settings of the tilt-recovery firmware, e.g. rl("policy", 1). 0 = stock PID."""
+        return self._call("rl", name, value)
+
+    def gains(self, values=None):
+        """PID gains for this script's next flight, e.g. gains({"rate_kp": 200}). Empty = stock. On the ground only."""
+        self._call("gains", values)
+
+    def land(self, wait=True, timeout=20, spot=None):
+        """spot=(x, y): steer onto that point on the way down. (0, 0) is where it took off."""
+        self._call("land", *([tuple(spot)] if spot else []))
         if wait:
             self._wait_mode({"IDLE", "KILLED"}, timeout, "land")
 
@@ -90,7 +100,7 @@ class Drone:
             if mode in modes:
                 return mode
             if mode in ("IDLE", "KILLED") and "FLYING" in modes:
-                raise DroneError(f"Could not {what}: the flight was stopped (mode {mode}).")
+                raise DroneError(self.status().get("stop_reason") or f"Could not {what}: the flight was stopped (mode {mode}).")
             time.sleep(0.1)
         raise DroneError(f"Timed out waiting to {what}.")
 

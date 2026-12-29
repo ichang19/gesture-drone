@@ -19,7 +19,7 @@ Safety built in:
   - If the flying script stops sending commands for 0.5 s, the drone holds still; if the
     script exits or crashes, the drone lands.
   - A soft fence keeps the drone inside FENCE_XY metres of its take-off point.
-  - Every flight is recorded to flight_logs/ automatically.
+  - Every flight is recorded to flight_logs/ automatically (or the folder the flying script asks for).
 """
 import argparse
 import csv
@@ -52,13 +52,16 @@ CLIMB_RATE = 0.3         # m/s during take-off
 LAND_RATE = 0.25         # m/s during landing
 STALE_S = 0.5            # no command for this long while flying -> hold still
 CONTROL_HZ = 50
+# Flow deck floor score ("squal"). In 41 good flights it averaged 22 to 129 on the ground and 95 to 126 while climbing past 0.15-0.3 m.
+# In poor light it was 49 to 55 (the position jumped) and 0 (it lost control), so take-off is stopped below these.
+FLOOR_GROUND, FLOOR_CLIMB = 10, 70
 
 # ---------------------------------------------------------------- telemetry
 # Each log block is one radio packet: at most 26 bytes of data.
 LOG_BLOCKS = [
-    ("pose", 50, [("stateEstimate.x", "float"), ("stateEstimate.y", "float"), ("stateEstimate.z", "float"),
+    ("pose", 20, [("stateEstimate.x", "float"), ("stateEstimate.y", "float"), ("stateEstimate.z", "float"),
                   ("stabilizer.roll", "float"), ("stabilizer.pitch", "float"), ("stabilizer.yaw", "float")]),
-    ("rates", 50, [("stateEstimate.vx", "float"), ("stateEstimate.vy", "float"), ("stateEstimate.vz", "float"),
+    ("rates", 20, [("stateEstimate.vx", "float"), ("stateEstimate.vy", "float"), ("stateEstimate.vz", "float"),
                    ("gyro.x", "float"), ("gyro.y", "float"), ("gyro.z", "float")]),
     ("health", 100, [("pm.vbat", "float"), ("ctrltarget.z", "float"),
                      ("motor.m1", "uint16_t"), ("motor.m2", "uint16_t"), ("motor.m3", "uint16_t"),
@@ -75,7 +78,11 @@ SHORT = {
     "range.zrange": "zrange_mm", "supervisor.info": "sup", "motion.squal": "squal",
     "radio.rssi": "rssi", "pm.state": "pm_state",
 }
-CSV_COLUMNS = ["t", "mode", "phase"] + list(SHORT.values()) + ["link"]
+# Only sent by the tilt-recovery firmware (a neural network can take over from the stock PID).
+RL_BLOCK = ("rl", 50, [("rlt.active", "uint8_t"), ("rlt.guard", "uint8_t"), ("rlt.tilt", "float"), ("rlt.jerk", "float"),
+                       ("rlt.shake", "float"), ("rlt.thrust", "float"), ("rlt.wx", "float"), ("rlt.wy", "float")])
+SHORT.update({v: "rl_" + v.split(".")[1] for v, _ in RL_BLOCK[2]})
+CSV_COLUMNS = ["t", "mode", "phase"] + list(SHORT.values()) + ["link", "cmd_vx", "cmd_vy", "cmd_yaw_rate", "cmd_z"]
 
 # supervisor.info bits (crazyflie-firmware src/modules/src/supervisor.c)
 SUP_CAN_ARM, SUP_ARMED, SUP_CAN_FLY, SUP_FLYING, SUP_TUMBLED, SUP_LOCKED, SUP_CRASHED = 1, 2, 8, 16, 32, 64, 128
@@ -160,11 +167,12 @@ class Recorder:
         self.writer = None
         self.path = None
 
-    def start(self):
+    def start(self, folder=None):
         if self.file:
             return
-        LOG_DIR.mkdir(exist_ok=True)
-        self.path = LOG_DIR / time.strftime("%Y%m%d_%H%M%S.csv")
+        folder = Path(folder) if folder else LOG_DIR
+        folder.mkdir(exist_ok=True)
+        self.path = folder / time.strftime("%Y%m%d_%H%M%S.csv")
         self.file = open(self.path, "w", newline="")
         self.writer = csv.DictWriter(self.file, CSV_COLUMNS, extrasaction="ignore")
         self.writer.writeheader()
@@ -243,7 +251,8 @@ class RealLink:
         cf.console.receivedChar.add_callback(on_console)
         cf.link_statistics.link_quality_updated.add_callback(lambda q: self.hub.set(link=round(q)))
 
-        for name, period, variables in LOG_BLOCKS:
+        has_rl = cf.log.toc.get_element_by_complete_name("rlt.active") is not None
+        for name, period, variables in LOG_BLOCKS + ([RL_BLOCK] if has_rl else []):
             lc = LogConfig(name=name, period_in_ms=period)
             for var, kind in variables:
                 if cf.log.toc.get_element_by_complete_name(var) is not None:
@@ -305,10 +314,27 @@ class RealLink:
     def arm(self, on):
         self.cf.supervisor.send_arming_request(on)
 
+    def rl_param(self, name, value):
+        if self.hub.get("rl_active") is None:
+            raise RuntimeError("The drone does not have the tilt-recovery firmware.")
+        self.cf.param.set_value("rlt." + name, str(value))
+
     def reset_estimator(self):
         self.cf.param.set_value("kalman.resetEstimation", "1")
         time.sleep(0.1)
         self.cf.param.set_value("kalman.resetEstimation", "0")
+
+
+    def set_gains(self, gains):
+        """Writes PID gains and reads them back from the drone. They last until the drone is switched off."""
+        for name, value in gains.items():
+            self.cf.param.set_value(name, str(int(round(value)) if name.endswith("thrustMin") else value))
+        end, wrong = time.time() + 3.0, list(gains)
+        while wrong and time.time() < end:
+            time.sleep(0.05)
+            wrong = [n for n in wrong if not abs(float(self._param(n) or "nan") - gains[n]) <= max(1e-3 * abs(gains[n]), 0.51 if n.endswith("thrustMin") else 0)]
+        if wrong:
+            raise RuntimeError(f"The drone did not confirm these PID gains: {', '.join(wrong)}. Switch it off and on.")
 
 
 class SimLink:
@@ -319,7 +345,7 @@ class SimLink:
         self.hub = hub
         self.connected = threading.Event()
         self.s = dict(x=0.0, y=0.0, z=0.0, vx=0.0, vy=0.0, vz=0.0, yaw=0.0, roll=0.0, pitch=0.0,
-                      vbat=4.12, armed=False, locked=False, motors_on=False)
+                      vbat=4.12, armed=False, locked=False, motors_on=False, tumbled=False)
         self.cmd = None          # (vx, vy, yaw_rate, z, time)
         self.lock = threading.Lock()
 
@@ -348,7 +374,7 @@ class SimLink:
                     m = [hover - tilt_r - tilt_p, hover - tilt_r + tilt_p, hover + tilt_r + tilt_p, hover + tilt_r - tilt_p]
                 sup = (0 if s["locked"] else SUP_CAN_ARM) | (SUP_ARMED if s["armed"] else 0) | \
                       (SUP_CAN_FLY if s["armed"] else 0) | (SUP_FLYING if s["z"] > 0.03 else 0) | \
-                      (SUP_LOCKED if s["locked"] else 0)
+                      (SUP_LOCKED if s["locked"] else 0) | (SUP_TUMBLED | SUP_CRASHED if s["tumbled"] else 0)
                 with self.lock:
                     zt = self.cmd[3] if self.cmd else 0.0
                 self.hub.update({"vbat": s["vbat"] - (0.25 if s["motors_on"] else 0) + random.gauss(0, 0.004),
@@ -409,11 +435,29 @@ class SimLink:
     def arm(self, on):
         self.s["armed"] = on and not self.s["locked"]
 
+    def rl_param(self, name, value):         # pretends to switch; the simulated drone keeps flying the same way
+        if name == "policy":
+            self.hub.set(rl_active=int(float(value) > 0), rl_guard=0, rl_jerk=0.002, rl_shake=3.0, rl_tilt=1.0)
+
+    def set_gains(self, gains):
+        self.gains = dict(gains)
+
     def reset_estimator(self):
         self.s.update(x=0.0, y=0.0)
 
 
 # ================================================================ flight manager
+# PID gains a script may change (tilt-recovery project): short name -> (firmware settings, stock value of the Crazyflie Brushless)
+GAINS = {
+    "rate_kp": (("pid_rate.roll_kp", "pid_rate.pitch_kp"), 200.0), "rate_ki": (("pid_rate.roll_ki", "pid_rate.pitch_ki"), 400.0),
+    "rate_kd": (("pid_rate.roll_kd", "pid_rate.pitch_kd"), 2.5), "att_kp": (("pid_attitude.roll_kp", "pid_attitude.pitch_kp"), 6.0),
+    "att_ki": (("pid_attitude.roll_ki", "pid_attitude.pitch_ki"), 3.0), "yawrate_kp": (("pid_rate.yaw_kp",), 120.0),
+    "vel_kp": (("velCtlPid.vxKp", "velCtlPid.vyKp"), 25.0), "vel_ki": (("velCtlPid.vxKi", "velCtlPid.vyKi"), 1.0),
+    "tilt_limit": (("posCtlPid.rLimit", "posCtlPid.pLimit"), 20.0), "pos_kp": (("posCtlPid.xKp", "posCtlPid.yKp"), 2.0),
+    "vz_kp": (("velCtlPid.vzKp",), 25.0), "vz_ki": (("velCtlPid.vzKi",), 15.0), "z_kp": (("posCtlPid.zKp",), 2.0),
+    "thrust_min": (("posCtlPid.thrustMin",), 20000.0)}
+
+
 class FlightManager:
     """Turns simple commands (take off, move, land, kill) into a steady 50 Hz setpoint stream."""
 
@@ -428,7 +472,10 @@ class FlightManager:
         self.last_cmd = 0.0
         self.takeoff_t = None
         self.land_t = None
+        self.land_spot = (0.0, 0.0)
+        self.floor_seen = []
         self._stale_warned = False
+        self.gains_by = "unknown"     # None = stock PID gains; otherwise the client that changed them
         threading.Thread(target=self._loop, daemon=True).start()
 
     # --- requests
@@ -456,7 +503,9 @@ class FlightManager:
                             "Switch the drone off and on so the station reconnects.")
         return problems
 
-    def takeoff(self, client, height):
+    def takeoff(self, client, height, log_dir=None):
+        if log_dir and not Path(log_dir).parent.is_dir():
+            raise RuntimeError(f"The log folder {log_dir} does not exist.")
         with self.lock:
             if self.mode != "IDLE":
                 raise RuntimeError(f"Cannot take off while {self.mode.lower()}.")
@@ -464,18 +513,41 @@ class FlightManager:
             if problems:
                 raise RuntimeError(" ".join(problems))
             self.mode, self.pilot = "PREFLIGHT", client
+            self.hub.set(stop_reason="")
             self.target_h = clamp(height, MIN_HEIGHT, MAX_HEIGHT)
         self._publish()
-        threading.Thread(target=self._takeoff_sequence, daemon=True).start()
+        threading.Thread(target=self._takeoff_sequence, args=(log_dir,), daemon=True).start()
 
-    def _takeoff_sequence(self):
+    def _takeoff_sequence(self, log_dir=None):
         self.hub.event("info", f"Take-off to {self.target_h:.2f} m requested by {self.pilot}")
-        self.hub.recorder_start()
+        self._rl_off()
+        if self.gains_by not in (None, self.pilot):      # never fly on gains that another script left behind
+            try:
+                self._write_gains(None)
+                self.gains_by = None
+            except Exception as e:
+                self.hub.event("warn", f"Take-off cancelled: {e}")
+                with self.lock:
+                    self.mode, self.pilot = "IDLE", None
+                return
+        self.hub.recorder_start(log_dir)
         self.link.reset_estimator()
         time.sleep(1.5)                       # let the estimator settle
         with self.lock:
             if self.mode != "PREFLIGHT":
                 return
+            view = self.hub.get("squal") or 0
+            if view < FLOOR_GROUND and not self.hub.get("sim"):
+                seen = []
+                for _ in range(10):              # look for one more second before giving up
+                    time.sleep(0.1)
+                    seen.append(self.hub.get("squal") or 0)
+                view = sum(seen) / len(seen)
+                if view < FLOOR_GROUND:
+                    self.mode, self.pilot, self.land_t = "IDLE", None, time.time()
+                    self._cannot_see(view, "Take-off cancelled")
+                    return
+            self.floor_seen = []
             self.link.arm(True)
         time.sleep(1.0)
         with self.lock:
@@ -483,6 +555,11 @@ class FlightManager:
                 return
             self.z_cmd, self.v, self.last_cmd = 0.0, (0, 0, 0, 0), time.time()
             self.mode, self.takeoff_t = "TAKEOFF", time.time()
+
+    def _cannot_see(self, view, what):
+        why = f"{what}: the drone cannot see the floor (score {view:.0f}). Turn on more light, or wipe the Flow deck's lens."
+        self.hub.set(stop_reason=why)
+        self.hub.event("error", why)
 
     def move(self, client, vx, vy, vz, yaw_rate):
         with self.lock:
@@ -501,8 +578,54 @@ class FlightManager:
             self.last_cmd = time.time()
             return True
 
-    def land(self, source):
+    def rl(self, client, name, value):
+        """Settings of the tilt-recovery firmware. policy > 0 hands the drone to the neural network."""
         with self.lock:
+            if name not in ("policy", "hx", "hy", "hz", "maxtilt", "maxdist", "maxz", "minz", "secs", "flip", "flipv", "fliplift", "fliplean", "hold"):
+                raise RuntimeError(f"Unknown RL setting {name}")
+            if name == "flip" and (client != self.pilot or self.mode != "FLYING"):
+                raise RuntimeError("A flip can only start while this script is flying the drone.")
+            if name == "policy" and float(value) > 0 and (client != self.pilot or self.mode != "FLYING"):
+                raise RuntimeError("The network can only take over while this script is flying the drone.")
+        self.link.rl_param(name, int(value) if name in ("policy", "hold") else float(value))
+        if name == "policy":
+            self.hub.event("info", f"Neural network {int(value)} asked to take over" if int(value) else "Back to the stock PID")
+
+    def _write_gains(self, gains):
+        values = {k: stock for k, (_, stock) in GAINS.items()}
+        values.update(gains or {})
+        self.link.set_gains({setting: values[k] for k, (settings, _) in GAINS.items() for setting in settings})
+
+    def gains(self, client, gains=None):
+        """PID gains for this script's next flight, by the names in GAINS. None = stock. Only on the ground."""
+        for k, v in (gains or {}).items():
+            if k not in GAINS:
+                raise RuntimeError(f"Unknown PID gain {k}")
+            low, high = (0, 20000) if k == "thrust_min" else (GAINS[k][1] / 5, GAINS[k][1] * 5)
+            if not low <= float(v) <= high:
+                raise RuntimeError(f"PID gain {k} = {v} is outside {low:g} to {high:g}")
+        with self.lock:
+            if self.mode != "IDLE" or self.hub.get("link_state") != "connected":
+                raise RuntimeError("PID gains can only be changed while the drone is connected and on the ground.")
+            self.gains_by = client          # until confirmed, assume they are not stock
+        self._write_gains(gains)
+        if not gains:
+            self.gains_by = None
+        self.hub.event("info", "PID gains changed by " + client if gains else "Stock PID gains")
+
+    def _rl_off(self):
+        if self.hub.get("rl_active") is not None:
+            try:
+                self.link.rl_param("policy", 0)
+                self.link.rl_param("hold", 0)
+            except Exception as e:
+                self.hub.event("warn", f"Could not switch the network off: {e}")
+
+    def land(self, source, spot=None):
+        """spot: (x, y) to land on. None = straight down from where it is now."""
+        self._rl_off()
+        with self.lock:
+            self.land_spot = tuple(spot) if spot else (self.hub.get("x", 0.0), self.hub.get("y", 0.0))
             if self.mode == "PREFLIGHT":
                 self.link.arm(False)
                 self.mode, self.pilot, self.land_t = "IDLE", None, time.time()
@@ -556,12 +679,24 @@ class FlightManager:
             self._publish()
             return
         st = self.hub.snapshot()
+        cmd = (0.0, 0.0, 0.0, 0.0)               # what we send this tick, recorded in the flight log
         with self.lock:
+            if self.mode in ("TAKEOFF", "FLYING", "LANDING") and st.get("sup", 0) & (SUP_TUMBLED | SUP_CRASHED):
+                self.link.stop_motors()
+                self.link.arm(False)
+                self.mode, self.pilot, self.land_t = "IDLE", None, time.time()
+                self.hub.event("error", "The drone tipped over: motors stopped. Check it before flying again.")
             mode = self.mode
             if mode == "TAKEOFF":
                 self.z_cmd = min(self.target_h, self.z_cmd + CLIMB_RATE * dt)
+                cmd = (0.0, 0.0, 0.0, self.z_cmd)
                 self.link.hover(0, 0, 0, self.z_cmd)
-                if self.z_cmd >= self.target_h and st.get("z", 0) > self.target_h * 0.8:
+                if 0.15 < st.get("z", 0) < 0.35:
+                    self.floor_seen.append(st.get("squal") or 0)
+                if len(self.floor_seen) >= 15 and sum(self.floor_seen) / len(self.floor_seen) < FLOOR_CLIMB:
+                    self.land_spot, self.mode = (st.get("x", 0.0), st.get("y", 0.0)), "LANDING"
+                    self._cannot_see(sum(self.floor_seen) / len(self.floor_seen), "Landing at once")
+                elif self.z_cmd >= self.target_h and st.get("z", 0) > self.target_h * 0.8:
                     self.mode = "FLYING"
                     self.hub.event("info", "Airborne")
             elif mode == "FLYING":
@@ -576,10 +711,19 @@ class FlightManager:
                     vy = -0.15 * math.copysign(1, y)
                 self.target_h = clamp(self.target_h + vz * dt, MIN_HEIGHT, MAX_HEIGHT)
                 self.z_cmd += clamp(self.target_h - self.z_cmd, -MAX_SPEED * dt, MAX_SPEED * dt)
+                cmd = (vx, vy, yr, self.z_cmd)
                 self.link.hover(vx, vy, yr, self.z_cmd)
             elif mode == "LANDING":
                 self.z_cmd = max(0.0, self.z_cmd - LAND_RATE * dt)
-                self.link.hover(0, 0, 0, self.z_cmd)
+                vx = vy = 0.0
+                if st.get("z", 0) > 0.12 and abs(st.get("roll", 0)) < 20 and abs(st.get("pitch", 0)) < 20:
+                    ex, ey = self.land_spot[0] - st.get("x", 0.0), self.land_spot[1] - st.get("y", 0.0)
+                    yaw, d = math.radians(st.get("yaw", 0.0)), math.hypot(ex, ey)
+                    if d < 1.0 and (st.get("squal") or 0) >= 40:      # blind or further than that, the position is not to be trusted
+                        k = min(1.2, 0.3 / d) if d > 0 else 0
+                        vx, vy = k * (ex * math.cos(yaw) + ey * math.sin(yaw)), k * (-ex * math.sin(yaw) + ey * math.cos(yaw))
+                cmd = (vx, vy, 0.0, self.z_cmd)
+                self.link.hover(vx, vy, 0, self.z_cmd)
                 if self.z_cmd <= 0.03 and st.get("z", 1) < 0.08:
                     self.link.stop_motors()
                     self.link.arm(False)
@@ -589,13 +733,14 @@ class FlightManager:
                 self.land_t = None
                 path = self.hub.recorder_stop()
                 if path:
-                    self.hub.event("info", f"Flight saved to flight_logs/{path.name}")
+                    self.hub.event("info", f"Flight saved to {path}")
                 if self.mode == "KILLED" and not (st.get("sup", 0) & SUP_LOCKED) and st.get("z", 1) < 0.05:
                     self.mode = "IDLE"
             if self.mode == "KILLED" and self.hub.get("link_state") == "connected" and \
                     not (st.get("sup", 0) & SUP_LOCKED) and self.land_t is None and st.get("z", 1) < 0.05:
                 self.mode = "IDLE"
                 self.link.arm(False)
+        self.hub.set(cmd_vx=cmd[0], cmd_vy=cmd[1], cmd_yaw_rate=cmd[2], cmd_z=round(cmd[3], 4))
         self._publish()
 
     def _publish(self):
@@ -711,8 +856,12 @@ def serve_control(hub, fm):
                         out = fm.move(client, *args)
                     elif cmd == "set_height":
                         out = fm.set_height(client, *args)
+                    elif cmd == "rl":
+                        out = fm.rl(client, *args)
+                    elif cmd == "gains":
+                        out = fm.gains(client, *args)
                     elif cmd == "land":
-                        out = fm.land(client)
+                        out = fm.land(client, *args)
                     elif cmd == "kill":
                         out = fm.kill(client)
                     elif cmd == "phase":
@@ -748,7 +897,7 @@ def main():
 
     hub = Hub()
     # recorder helpers that take the hub lock themselves
-    hub.recorder_start = lambda: _locked(hub, hub.recorder.start)
+    hub.recorder_start = lambda folder=None: _locked(hub, lambda: hub.recorder.start(folder))
     hub.recorder_stop = lambda: _locked(hub, hub.recorder.stop)
     hub.recorder_toggle = lambda: _locked(hub, hub.recorder.stop if hub.recorder.file else hub.recorder.start)
 
